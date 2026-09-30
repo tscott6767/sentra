@@ -1,6 +1,6 @@
 # Modified Ralph Loop — Project Kickoff Template
 
-**Version 1.2 · Sept 4, 2026 · finalized by Tony**
+**Version 1.2 · Sept 4, 2026 · finalized by the maintainer**
 **v1.2: adds Section 8 (Scope Prods) + Section 9 (Re-entry) — scope drift gets named; existing projects re-lock on scope change.**
 Canonical copy. Also stored as a knowledge item (pinned) and a pinned memory.
 **Requires a stack with persistent memory + MCP filesystem tools — they are essential.**
@@ -49,7 +49,7 @@ PROJECT NAME: ______________
 
   PHASE 1 · LOCK      Store the spec BOTH to persistent memory (pinned,
                        tagged [project-name]) AND to
-                       /srv/[project-name]/SPEC.md via MCP
+                       <project>/SPEC.md via MCP
                        filesystem. Project state now lives OUTSIDE this
                        chat.
 
@@ -87,7 +87,7 @@ PROJECT NAME: ______________
     · Pass state by FILE PATH — subagents read SPEC.md and state files
       themselves; never paste prose summaries to them.
     · One writer per file — subagents write only to their own scratch
-      dir (/srv/[name]/sub/); the orchestrator integrates.
+      dir (<project>/sub/); the orchestrator integrates.
     · A subagent result only counts once saved to a file or memory entry.
     · Verifiers return RAW output (logs, command results, data) —
       never just "passed".

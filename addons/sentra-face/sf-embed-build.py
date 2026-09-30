@@ -10,10 +10,10 @@
 
 import base64, os, shutil, struct, subprocess, sys, time, zlib, urllib.request
 
-SRC_DIR   = "/srv/sandbox/out/sentra-rig"
-SMALL_DIR = "/srv/sandbox/out/sentra-rig-small"
-SOURCE    = "/srv/sentra-face/sentra-face.user.js"
-ARTIFACT  = "/srv/sandbox/out/sentra-face-embedded.user.js"
+SRC_DIR   = "./out/sentra-rig"
+SMALL_DIR = "./out/sentra-rig-small"
+SOURCE    = "./sentra-face.user.js"
+ARTIFACT  = "./out/sentra-face-embedded.user.js"
 FRAMES    = ["idle", "talk", "blink", "talk_blink"]
 FACTOR    = 2
 OW, OH    = 1152, 1648          # original
@@ -163,7 +163,7 @@ def main():
 
     # ---------- transform source into embedded artifact ----------
     src = open(SOURCE, encoding="utf-8").read()
-    img_block = '''  var ASSET_BASE = "http://192.168.1.10:8090/sandbox/out/sentra-rig";
+    img_block = '''  var ASSET_BASE = "http://localhost:8090/sandbox/out/sentra-rig";
   var IMG = {
     idle:       ASSET_BASE + "/idle.png",
     talk:       ASSET_BASE + "/talk.png",
@@ -185,7 +185,7 @@ def main():
     out = out.replace(note_anchor, note_anchor + "\n"
         " * v1.3.0-embedded: all four frames downscaled 2x (1152x1648 -> 576x824,\n"
         " *       premultiplied box average) and embedded as base64 data: URLs \u2014\n"
-        " *       built by /srv/sandbox/sf-embed-build.py from this source.\n"
+        " *       built by sf-embed-build.py from this source.\n"
         " *       No network fetches: immune to phone subresource blocking; no\n"
         " *       per-page-load re-download on any device.")
     out = out.replace('console.info("[Sentra Face] v1.2.3 active', 'console.info("[Sentra Face] v1.3.0-embedded active')

@@ -3,14 +3,14 @@
 // @namespace    sentra
 // @version      1.2.3
 // @description  Talking-face avatar for Open WebUI — 4-state PNGTuber rig, amplitude lip-sync on backend TTS audio
-// @author       Sentra (Tony's household AI)
-// @match        *://192.168.1.10/*
+// @author       Sentra
+// @match        *://localhost/*
 // @grant        none
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==
 
-/* Sentra Face v1.2.3 — spec: /srv/sentra-face/SPEC.md (locked 2026-09-06)
+/* Sentra Face v1.2.3 — spec: see addons/sentra-face/README.md
  * v1.1: envelope follower (fast attack / release) + hysteresis + min-open
  *       dwell — fixes v1.0's disjointed/laggy mouth (raw RMS vs hard threshold
  *       caused rapid flapping at the boundary and missed opens between syllables).
@@ -28,7 +28,7 @@
  *       mouth held open through quiet words ("stays open too long too often").
  *       New band: open ~45% of peak, close ~31% -> closes on inter-word dips.
  *       Live knobs: setOpenRatio() / setCloseRatio().
- * v1.2.2: Tony-verified values baked — OPEN_RATIO 0.40, CLOSE_RATIO 0.80
+ * v1.2.2: verified values baked — OPEN_RATIO 0.40, CLOSE_RATIO 0.80
  *       ("these work well"); desktop avatar DOUBLED 24vh -> 48vh per request;
  *       new setSize(vh) live knob (localStorage-persisted, desktop only —
  *       mobile keeps its 18vh media-query rule).
@@ -36,7 +36,7 @@
  *       still report complete=true (spec quirk), which put a broken alt-text
  *       src on the face (seen on phone when the browser blocked the fetch).
  * Rig: idle / talk / blink / talk_blink (1152x1728 RGBA, Grok-generated)
- * Assets: served by projects file server (the sandbox host :8090) — <img> display is
+ * Assets: served by projects file server (:8090) — <img> display is
  *         CORS-free; only backend-TTS <audio> drives the face (Web Speech
  *         browser mode has no <audio> and won't animate it — by design).
  * Live tuning (browser console): window.SENTRA_FACE.setThreshold(x),
@@ -47,20 +47,20 @@
   "use strict";
 
   // ---------------- CONFIG ----------------
-  var ASSET_BASE = "http://192.168.1.10:8090/sandbox/out/sentra-rig";
+  var ASSET_BASE = "http://localhost:8090/sandbox/out/sentra-rig";
   var IMG = {
     idle:       ASSET_BASE + "/idle.png",
     talk:       ASSET_BASE + "/talk.png",
     blink:      ASSET_BASE + "/blink.png",
     talk_blink: ASSET_BASE + "/talk_blink.png",
   };
-  // --- mouth-open threshold: AUTO-calibrating (v1.2, Tony-verified v1.2.2) ---
+  // --- mouth-open threshold: AUTO-calibrating (v1.2, verified v1.2.2) ---
   // Much of the TTS speech sits BELOW any fixed threshold -> mouth stayed
   // closed through quiet stretches ("pauses too long"). The threshold now
   // tracks the speech's own recent peak: opens at ~40% of it, closes at ~32%.
   var AUTO_THRESHOLD = true;  // false = manual fixed threshold (MANUAL_OPEN)
-  var OPEN_RATIO   = 0.40;    // open at 40% of recent speech peak (Tony-verified)
-  var CLOSE_RATIO  = 0.80;    // close at 80% of the open threshold (Tony-verified)
+  var OPEN_RATIO   = 0.40;    // open at 40% of recent speech peak (verified)
+  var CLOSE_RATIO  = 0.80;    // close at 80% of the open threshold (verified)
   var THRESH_FLOOR = 0.02;    // never open below this (silence guard)
   var PEAK_DECAY   = 0.995;   // per-tick peak decay (half-life ~2.3s @ 60Hz)
   var MANUAL_OPEN  = 0.10;    // used only when AUTO_THRESHOLD = false

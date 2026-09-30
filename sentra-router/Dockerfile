@@ -1,7 +1,3 @@
-# Sentra — a self-hosted household AI stack.
-# Copyright (C) 2026 Tony Scott
-# SPDX-License-Identifier: GPL-3.0-or-later
-
 # Sentra Router v2 — thin FastAPI reverse proxy
 FROM python:3.11-slim
 

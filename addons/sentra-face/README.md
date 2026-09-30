@@ -13,8 +13,14 @@ Violentmonkey) plus four PNG frames. Nothing to build or deploy server-side.
 |------|---------|
 | `sentra-face.user.js` | Network build (desktop) — loads PNGs from an asset server |
 | `sentra-face-embedded.user.js` | Embedded build (phone) — frames base64-embedded, zero network |
-| `assets/sentra-face2.zip` | The 4-state rig (idle / talk / blink / talk_blink), 1152×1648 RGBA |
+| *(rig art)* | The 4-state rig (idle / talk / blink / talk_blink), 1152×1648 RGBA — **download from the Releases page**, see below |
 | `sf-embed-build.py` | Generator for the embedded build (pure-stdlib, deterministic) |
+
+> **The rig art is not committed to this repo.** `assets/sentra-face2.zip` is 6.5 MB —
+> about three-quarters of the whole repository — and it is *build input* for the embedded
+> build, not something you need to run the add-on. Grab it from the **Releases** page
+> (tag `sentra-face-v1`), unzip it, and drop the frames wherever your `ASSET_BASE` or
+> `sf-embed-build.py` points.
 
 ## Install
 
@@ -37,10 +43,11 @@ If you open Open WebUI at more than one address (LAN IP, hostname, VPN), add a
 3. Paste the full contents of `sentra-face.user.js` → save.
 4. Open Open WebUI — the face appears on the right after a moment.
 
-> The network build fetches the four PNGs from an asset server. By default it
-> points at a private LAN file server — either host the PNGs yourself and edit
-> `ASSET_BASE` at the top of the script, or use the embedded build (below),
-> which needs no server.
+> The network build fetches the four PNGs from an asset server — by default a
+> private LAN file server, which will not exist on your network. Get the four PNGs
+> from `sentra-face2.zip` on the **Releases** page, host them wherever you like, and
+> edit `ASSET_BASE` at the top of the script. Or use the embedded build (below),
+> which needs no server at all.
 
 ### Phone (Firefox for Android)
 

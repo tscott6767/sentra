@@ -1,0 +1,59 @@
+{
+  "_comment": "Copy to config.json and fill in. Never commit config.json.",
+
+  "endpoint": {
+    "host": "127.0.0.1",
+    "port": 8100,
+    "auth_token_env": "VOICE_ENDPOINT_TOKEN",
+    "_auth_comment": "Bearer token. Unset = refuse to start. Keep bound to localhost unless you have a tunnel in front."
+  },
+
+  "rate_limit": {
+    "_comment": "One accepted request = ASR + a model call + TTS. This is a cost control, not a nicety.",
+    "max_requests": 20,
+    "window_seconds": 60
+  },
+
+  "router": {
+    "_comment": "Always route through sentra-router, never straight to a provider: going direct bypasses the privacy gate.",
+    "url": "http://sentra-router:9100/v1",
+    "api_key_env": "ROUTER_API_KEY",
+    "model": "sentra-auto",
+    "timeout_seconds": 90,
+    "max_tokens": 300,
+    "_max_tokens_comment": "Low on purpose. This is spoken aloud; a long answer is a bad answer."
+  },
+
+  "asr": {
+    "_comment": "Speech to text. Replace the stub in voice-endpoint.example.py.",
+    "provider": "stub",
+    "model": "your-asr-model",
+    "language": "en",
+    "max_seconds": 30
+  },
+
+  "tts": {
+    "_comment": "Text to speech. Replace the stub in voice-endpoint.example.py.",
+    "provider": "stub",
+    "voice": "your-voice-id",
+    "format": "wav",
+    "sample_rate": 16000
+  },
+
+  "surface": {
+    "_comment": "Which voice surface this endpoint serves. Chooses the persona and the capability rules.",
+    "name": "pocket",
+    "persona_path": "../../prompts/personas/pocket-voice.md",
+    "tools_enabled": false,
+    "_tools_comment": "When false the assistant MUST be told tools are off, or it will claim capabilities it does not have.",
+    "write_access": "none",
+    "_write_comment": "none | todo_inbox | notes. Say exactly what is true for THIS device."
+  },
+
+  "privacy": {
+    "_comment": "The voice channel makes a misdirected private detail least visible, so be strict here.",
+    "store_transcripts": false,
+    "log_audio": false,
+    "redact_in_logs": true
+  }
+}

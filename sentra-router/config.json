@@ -2,11 +2,9 @@
   "_meta": {
     "name": "Sentra Router v2",
     "version": "2.0.0",
-    "license": "GPL-3.0-or-later",
-    "copyright": "Copyright (C) 2026 Tony Scott",
-    "spec": "core/SPEC.md",
+    "spec": "SPEC.md locked 2026-09-06 (Ralph Loop v1.2 PHASE 1)",
     "single_edit_point": true,
-    "note": "Model/provider swaps edit THIS file only — NEVER code. Provider-agnostic: any OpenAI-compatible endpoint works by editing base_url + model + api_key_env + auth_type (bearer|x-api-key) + stream_usage (bool) + prices. The 'local' tier is OPTIONAL — point it at your llama.cpp server, or leave it unreachable and requests fall back to cloud."
+    "note": "Model/provider swaps edit THIS file only — NEVER code. After any change: deploy.sh -> probe -> live test. Provider-agnostic: any OpenAI-compatible endpoint works by editing base_url + model + api_key_env + auth_type (bearer|x-api-key) + stream_usage (bool) + prices. See sentra-router/PROVIDERS.md for aggregator reference."
   },
   "router": {
     "host": "0.0.0.0",
@@ -21,8 +19,8 @@
   "tiers": {
     "local": {
       "provider": "openai",
-      "base_url": "http://localhost:8080/v1",
-      "model": "/models/your-local-model.gguf",
+      "base_url": "http://llama-server:8080/v1",
+      "model": "/models/your-model.gguf",
       "api_key_env": null,
       "capabilities": {
         "tools": true,
@@ -32,12 +30,14 @@
       },
       "price_in_usd_per_mtok": 0.0,
       "price_out_usd_per_mtok": 0.0,
-      "note": "OPTIONAL local llama.cpp tier. Set base_url to your llama-server and model to your .gguf path. If unreachable, requests fall back to cheap/std via fallback_chains. FREE."
+      "price_cache_read_usd_per_mtok": 0.0,
+      "note": "Local llama.cpp GPU (free). tools:true VERIFIED 2026-09-06 (probe: fresh tool_calls OK + tool-history HTTP 200). vision:false (text-only Qwen). context 262144 verified via /props n_ctx."
     },
     "cheap": {
       "provider": "openrouter",
+      "provider_preferences": { "ignore": ["Together"], "allow_fallbacks": true },
       "base_url": "https://openrouter.ai/api/v1",
-      "model": "moonshotai/kimi-k2.6",
+      "model": "deepseek/deepseek-v4.1-flash",
       "api_key_env": "OPENROUTER_API_KEY",
       "auth_type": "bearer",
       "stream_usage": true,
@@ -45,14 +45,17 @@
         "tools": true,
         "vision": true,
         "coding": false,
-        "context_tokens": 256000
+        "context_tokens": 1048576
       },
-      "price_in_usd_per_mtok": 0.52,
-      "price_out_usd_per_mtok": 2.18,
-      "note": "DEFAULT tier + vision tier + fallback for local."
+      "price_in_usd_per_mtok": 0.15,
+      "price_out_usd_per_mtok": 0.6,
+      "price_cache_read_usd_per_mtok": 0.003,
+      "provider_preferences": { "ignore": ["Together"], "allow_fallbacks": true },
+      "note": "DEFAULT tier + vision tier + fallback for local. SWAPPED 2026-09-11: kimi-k2.6 → deepseek/deepseek-v4.1-flash (V4.1 Flash, native vision text+image, 1M ctx). Off-peak OpenRouter prices $0.15/$0.60 per Mtok (peak 2x weekday 01-04 & 06-10 UTC); cache read $0.003/M not logged separately. context_tokens=1048576 (nominal 1M). Verify at probe."
     },
     "std": {
       "provider": "openrouter",
+      "provider_preferences": { "ignore": ["Together"], "allow_fallbacks": true },
       "base_url": "https://openrouter.ai/api/v1",
       "model": "z-ai/glm-5.3",
       "api_key_env": "OPENROUTER_API_KEY",
@@ -66,24 +69,29 @@
       },
       "price_in_usd_per_mtok": 1.15,
       "price_out_usd_per_mtok": 3.50,
-      "note": "Huge-context tier (>150K tokens) + std fallback. 1M ctx."
+      "price_cache_read_usd_per_mtok": null,
+      "provider_preferences": { "ignore": ["Together"], "allow_fallbacks": true },
+      "note": "Huge-context tier (>150K tokens) + std fallback. price_cache_read is null = UNKNOWN (no cache note from the provider) -> compute_cost falls back to full input price, never claims a saving it cannot justify. 1M ctx per SPEC. Fill this in if z-ai/glm-5.3 caching is confirmed."
     },
     "code": {
       "provider": "openrouter",
+      "provider_preferences": { "ignore": ["Together"], "allow_fallbacks": true },
       "base_url": "https://openrouter.ai/api/v1",
-      "model": "qwen/qwen3-coder-next",
+      "model": "deepseek/deepseek-v4.1-flash",
       "api_key_env": "OPENROUTER_API_KEY",
       "auth_type": "bearer",
       "stream_usage": true,
       "capabilities": {
         "tools": true,
-        "vision": false,
+        "vision": true,
         "coding": true,
-        "context_tokens": 256000
+        "context_tokens": 1048576
       },
-      "price_in_usd_per_mtok": 0.12,
-      "price_out_usd_per_mtok": 0.80,
-      "note": "Coding tier."
+      "price_in_usd_per_mtok": 0.15,
+      "price_out_usd_per_mtok": 0.6,
+      "price_cache_read_usd_per_mtok": 0.003,
+      "provider_preferences": { "ignore": ["Together"], "allow_fallbacks": true },
+      "note": "Coding tier. SWAPPED 2026-09-11: deepseek-v4-flash-0731 (staged 09-09, never deployed, now SUPERSEDED — DeepSeek retired it, old aliases route to V4.1) → deepseek/deepseek-v4.1-flash. V4.1 Flash (CED MoE, 552B backbone / 8-16B active per token) beats V4 Flash + V4 Pro on every shared agent/coding benchmark (DeepSWE 54.4→74.2, Terminal-Bench 2.1 82.7→90.6, CyberGym 76.7→88.1 — DeepSeek-published; independent reruns pending). Native vision in base. Off-peak OpenRouter $0.15/$0.60 per Mtok (peak 2x weekday 01-04 & 06-10 UTC); cache read $0.003/M not logged separately. context_tokens=1048576 (nominal 1M). Verify at probe."
     }
   },
   "model_aliases": {
@@ -99,7 +107,7 @@
     "code_fence_markers": ["```", "```python", "```js", "```javascript", "```ts", "```typescript", "```go", "```rust", "```sh", "```bash", "```sql", "```dockerfile", "```html", "```css", "```java", "```c++", "```cpp"],
     "code_keywords": ["python", "javascript", "typescript", "react", "node.js", "rust", "golang", "go ", "docker", "dockerfile", "sql", "bash script", "fastapi", "pytest", "unit test", "refactor"],
     "internal_task_hints": { "stream": false, "json_shaped": true, "small": true },
-    "note": "Thresholds tunable here without redeploy. Rule precedence lives in app.py classifier."
+    "note": "Thresholds tunable here without redeploy. Rule precedence lives in proxy app classifier (SPEC decision 5). Local is now tool-capable (tools:true) so short non-code tool chats are local-eligible (free). IMPORTANT (2026-09-12): short_chat_token_limit is now measured on CONVERSATION tokens (history + newest message) via conversation_tokens() — the system prompt + tool schemas (~20k fixed overhead) are EXCLUDED. Tune this value from the conv_tokens field in the spend log. large_prompt_token_limit still uses TOTAL prompt_tokens."
   },
   "fallback_chains": {
     "local": ["cheap", "std"],
@@ -110,7 +118,7 @@
   "privacy_gate": {
     "enabled": true,
     "patterns": [
-      "(api[_-]?key|apikey|secret|password|passwd|token|private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|cvv|cvc)[\\s]*[:=][\\s]*[a-z0-9+/_.-]{6,}",
+      "(api[_-]?key|apikey|secret|password|passwd|token|private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|cvv|cvc)[\\s]*[:=][\\s]*[a-z0-9+/_.-]{12,}",
       "sk-[a-z0-9_-]{16,}",
       "AKIA[0-9A-Z]{16}",
       "gh[pousr]_[a-z0-9]{20,}",
@@ -119,7 +127,6 @@
       "ci_live_[a-z0-9_-]{8,}",
       "eyJ[a-z0-9_-]{12,}",
       "bearer [a-z0-9._-]{20,}",
-      "[0-9a-f]{40,}",
       "BEGIN [A-Z ]*PRIVATE KEY",
       "\\d{3}-\\d{2}-\\d{4}",
       "\\d{4}[- ]?\\d{4}[- ]?\\d{4}[- ]?\\d{4}"
@@ -127,12 +134,18 @@
     "on_match": "local_only",
     "local_down_action": "deny"
   },
+  "memory_privacy_gate": {
+    "enabled": true,
+    "local_only_marker": "LOCAL-ONLY CONTEXT (do not send to cloud):",
+    "removed_placeholder": "[local-only context removed]",
+    "note": "Routing-aware privacy gate (distinct from privacy_gate secret detection). Strips local-only recall content from cloud-bound requests; no-op on local tier. Marker MUST match memory_core.LOCAL_ONLY_SECTION_MARKER."
+  },
   "sanitizer": {
     "enabled": true,
     "tiers": [],
     "tool_role_text": "[Tool result] {content}",
     "tool_call_text": "[Tool call: {name}({args})]",
     "null_content_replacement": "",
-    "note": "DORMANT (tiers=[]). Re-enable by adding a tier ONLY if a future local model lacks tool support."
+    "note": "DORMANT (tiers=[]) since local handles tool-role natively (mem_4168). Re-enable by adding a tier ONLY if a future local model lacks tool support."
   }
 }

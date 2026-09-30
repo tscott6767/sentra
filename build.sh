@@ -31,17 +31,12 @@ if grep -q 'ROUTER_API_KEY=change-me' .env 2>/dev/null; then
   warn "ROUTER_API_KEY is still 'change-me' — set it to a random string (openssl rand -hex 24)"
 fi
 
-# ─── 3. Memory plugin (clone if missing) ─────────────────────
+# ─── 3. Memory plugin (vendored in this repo) ────────────────
+# The plugin ships IN this repo under memory-plugin/ — there is no clone step.
 if [[ ! -f memory-plugin/memory_core.py ]]; then
-  log "Cloning memory plugin (persistent-memory-knowledge-Openwebui)"
-  TMP="$(mktemp -d)"
-  git clone --depth 1 https://github.com/tscott6767/persistent-memory-knowledge-Openwebui.git "$TMP" \
-    || die "failed to clone memory plugin repo"
-  cp "$TMP"/memory_core.py "$TMP"/memory_filter.py "$TMP"/memory_tool.py "$TMP"/migrate_v5.py memory-plugin/
-  rm -rf "$TMP"
-else
-  log "Memory plugin already present (memory-plugin/memory_core.py)"
+  die "memory-plugin/memory_core.py is missing — the plugin is vendored, so re-clone this repo"
 fi
+log "Memory plugin present (vendored: memory-plugin/)"
 
 # ─── 4. Shared data dirs ─────────────────────────────────────
 mkdir -p data/sandbox

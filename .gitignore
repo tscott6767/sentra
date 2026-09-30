@@ -1,22 +1,66 @@
+# ─────────────────────────────────────────────────────────────
 # Secrets — never commit
+# ─────────────────────────────────────────────────────────────
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+id_rsa*
+credentials*.json
 
+# ─────────────────────────────────────────────────────────────
 # Runtime data (shared project dir + exec sandbox)
+# ─────────────────────────────────────────────────────────────
 data/
+*.db
+*.sqlite
+*.sqlite3
 
-# Local LLM weights (large, gitignored)
+# Local LLM weights (large)
 models/
+*.gguf
 
-# Cloned memory plugin (keep the README, ignore the cloned source)
-memory-plugin/*
-!memory-plugin/README.md
+# ─────────────────────────────────────────────────────────────
+# Large build-input assets — published as Release assets instead
+# of committed. See addons/sentra-face/README.md
+# ─────────────────────────────────────────────────────────────
+*.zip
+addons/sentra-face/assets/
 
+# ─────────────────────────────────────────────────────────────
+# Generated prompt output — edit the SOURCE, re-run the builder.
+# See prompts/personas/README.md
+# ─────────────────────────────────────────────────────────────
+prompts/personas/*-voice.md
+!prompts/personas/pocket-voice-other.md
+
+# ─────────────────────────────────────────────────────────────
 # Python
+# ─────────────────────────────────────────────────────────────
 __pycache__/
 *.pyc
 *.pyo
+.venv/
+venv/
 
+# ─────────────────────────────────────────────────────────────
 # OS / editor
+# ─────────────────────────────────────────────────────────────
 .DS_Store
+Thumbs.db
 *.swp
 *~
+.idea/
+.vscode/
+
+# ─────────────────────────────────────────────────────────────
+# Stray local-only notes and one-off backups. If you find yourself
+# needing one of these, it belongs in .env or outside the repo.
+# ─────────────────────────────────────────────────────────────
+*.local
+*.bak
+*.bak-*
+*.bak-escape
+*.orig
+*hosts.txt

@@ -1,17 +1,18 @@
-# Sentra — a self-hosted household AI stack.
-# Copyright (C) 2026 Tony Scott
-# SPDX-License-Identifier: GPL-3.0-or-later
-
 """
 Sentra Router v2 — thin FastAPI OpenAI-compatible reverse proxy.
 
 Budget model router: routes each request to the cheapest capable tier via
-heuristics (NO LLM classifier).
+heuristics (NO LLM classifier). Supersedes the hybrid pipe as the real budget
+router.
 
 Endpoints:
     GET  /v1/models            — list the 5 router model ids (OWUI discovery)
     POST /v1/chat/completions  — classify -> route -> fallback -> spend log
     GET  /health               — liveness
+    GET  /spend/summary        — READ-ONLY spend roll-up per tier (requests, share,
+                                 tokens, cost, latency, fallbacks). Added 2026-09-19
+                                 (maintainer: "Go 2") — answers "what % of requests went to
+                                 each model" without shelling into the container.
 
 Config: single edit point at config.json (CONFIG_PATH env). NEVER edit code
 for a model/provider swap — edit config.json, re-deploy, probe.
@@ -84,6 +85,32 @@ def prompt_tokens(body: dict) -> int:
     return est_tokens(text)
 
 
+def conversation_messages(body: dict) -> list:
+    """Non-system messages only: history + newest message.
+
+    System messages (Sentra persona + memory-recall injection) are a large
+    ~constant overhead present on every request and must NOT influence routing
+    heuristics — the persona itself contains the words 'python', 'docker',
+    etc. Added 2026-09-13: is_code() was matching the system prompt, forcing
+    every request to the code tier.
+    """
+    return [m for m in body.get("messages", []) if m.get("role") != "system"]
+
+
+def conversation_tokens(body: dict) -> int:
+    """Tokens of the conversation only — history + newest message.
+
+    EXCLUDES system messages (Sentra persona + memory-recall injection) and
+    tool schemas, which are a large ~constant overhead (~20k tokens) on EVERY
+    request. "Short chat" is measured against the conversation alone: testing
+    total prompt_tokens against a small threshold is unreachable, because the
+    fixed overhead always exceeds it.
+
+    Added 2026-09-12 — local tier was never selected (mem_4891).
+    """
+    return est_tokens(extract_message_text(conversation_messages(body)))
+
+
 def has_image(messages: list) -> bool:
     for m in messages or []:
         c = m.get("content")
@@ -113,18 +140,76 @@ def is_internal_task(body: dict, clf: dict) -> bool:
     """OWUI internal tasks (title/tags/autocomplete): non-stream, small, JSON-ish."""
     if body.get("stream", False) is not False:
         return False
-    tok = prompt_tokens(body)
+    tok = conversation_tokens(body)
     if tok > clf.get("short_chat_token_limit", 4000):
         return False
-    text = extract_message_text(body.get("messages", [])).lower()
+    text = extract_message_text(conversation_messages(body)).lower()
     return "json" in text
 
 
-def detect_secrets(text: str, patterns: list) -> bool:
+def newest_user_text(messages: list) -> str:
+    """Text of the newest user-role message only (the new input).
+
+    The privacy gate scans ONLY the new user input — never the full history.
+    A secret already in history was already sent upstream in a prior turn, and
+    scanning the full history causes a permanent per-conversation lockout (any
+    hex hash / git SHA anywhere in the thread trips the gate on every later turn).
+    """
+    for m in reversed(messages or []):
+        if m.get("role") != "user":
+            continue
+        c = m.get("content")
+        if isinstance(c, str):
+            return c
+        if isinstance(c, list):
+            parts = []
+            for item in c:
+                if isinstance(item, dict) and item.get("type") == "text":
+                    parts.append(item.get("text", ""))
+            return "\n".join(parts)
+    return ""
+
+
+def luhn_valid(pan: str) -> bool:
+    r"""Luhn algorithm for credit-card number validation.
+
+    Returns True only for 16-digit numbers that pass the checksum.
+    This prevents false positives on tweet IDs, order numbers, and other
+    long numeric strings that happen to match \d{4}[- ]?\d{4}[- ]?\d{4}[- ]?\d{4}.
+    """
+    digits = [int(c) for c in pan if c.isdigit()]
+    if len(digits) != 16:
+        return False
+    checksum = 0
+    for i, d in enumerate(reversed(digits)):
+        if i % 2 == 1:
+            d *= 2
+            if d > 9:
+                d -= 9
+        checksum += d
+    return checksum % 10 == 0
+
+
+def find_secret(text: str, patterns: list) -> Optional[str]:
+    """Return the first matching secret pattern, or None.
+
+    Credit-card-like patterns (16 digits) are Luhn-validated to avoid
+    false positives on tweet IDs, order numbers, and other long numeric
+    strings that happen to contain 16-digit substrings.
+    """
     for p in patterns:
-        if re.search(p, text, re.IGNORECASE):
-            return True
-    return False
+        m = re.search(p, text, re.IGNORECASE)
+        if not m:
+            continue
+        # If this looks like a credit-card pattern (16-digit groups),
+        # run the Luhn check to avoid false positives.
+        matched_text = m.group(0)
+        digits_only = re.sub(r"[^0-9]", "", matched_text)
+        if len(digits_only) == 16:
+            if not luhn_valid(digits_only):
+                continue  # not a real PAN, keep scanning
+        return p
+    return None
 
 
 def has_tools(body: dict) -> bool:
@@ -138,16 +223,152 @@ def tier_label(tier_key: str, tier: dict) -> str:
     return model.split("/")[-1] if "/" in model else model
 
 
+def cached_tokens_from(usage: dict) -> int:
+    """Cache-READ prompt tokens reported by the upstream. 0 = no hit reported.
+
+    Added 2026-09-21 (mem_6836): the spend log billed EVERY prompt token at the full
+    input price and never recorded cached tokens, so the cloud cache-hit rate was
+    unmeasurable AND the cost figure was overstated whenever a cache hit occurred.
+    OpenRouter normalises to usage.prompt_tokens_details.cached_tokens; DeepSeek's
+    native field is prompt_cache_hit_tokens; Anthropic reports cache_read_input_tokens.
+    """
+    if not usage:
+        return 0
+    d = usage.get("prompt_tokens_details") or {}
+    for v in (d.get("cached_tokens"),
+              usage.get("prompt_cache_hit_tokens"),
+              usage.get("cache_read_input_tokens")):
+        if isinstance(v, (int, float)) and v > 0:
+            return int(v)
+    return 0
+
+
+def tools_tokens(body: dict) -> int:
+    """Size of the advertised TOOL SCHEMAS — the other large fixed overhead.
+
+    The classifier excludes system messages and tool schemas from its thresholds, but
+    nothing ever MEASURED them; the ~20k figure was an estimate. Logging the real
+    number from live traffic answers it without needing OWUI's config API.
+    """
+    t = body.get("tools")
+    if not t:
+        return 0
+    try:
+        return est_tokens(json.dumps(t))
+    except Exception:
+        return 0
+
+
+def system_tokens(body: dict) -> int:
+    """Size of the system-message text (Sentra persona + memory-recall injection)."""
+    total = 0
+    for m in body.get("messages", []) or []:
+        if m.get("role") != "system":
+            continue
+        c = m.get("content")
+        if isinstance(c, str):
+            total += est_tokens(c)
+        elif isinstance(c, list):
+            total += est_tokens(extract_message_text([m]))
+    return total
+
+
+def _content_len(content) -> int:
+    """Byte length of a message's content, whatever shape it arrives in.
+
+    Tool results arrive as a plain string, as a list of {"type": "text", "text": ...}
+    parts, or (rarely) as something else entirely. Bytes, not characters, because the
+    question being asked is "how much did this cost to carry", and the answer must
+    not change because a log contained non-ASCII.
+    """
+    if content is None:
+        return 0
+    if isinstance(content, str):
+        return len(content.encode("utf-8", "replace"))
+    if isinstance(content, list):
+        total = 0
+        for item in content:
+            if isinstance(item, str):
+                total += len(item.encode("utf-8", "replace"))
+            elif isinstance(item, dict):
+                t = item.get("text")
+                if isinstance(t, str):
+                    total += len(t.encode("utf-8", "replace"))
+        return total
+    return len(str(content).encode("utf-8", "replace"))
+
+
+def tool_result_stats(messages: list, top_n: int = 8) -> dict:
+    """Measure the OBSERVATION CHANNEL: how much of the prompt is TOOL OUTPUT.
+
+    Added 2026-09-24 (harness-lab Phase 0; SoL-Pi arXiv 2609.20519, mechanism 3
+    "ObservationPack"). The spend log could already say how big a request was and how
+    it split system / tools / conversation, but NOT how much of the conversation was
+    tool OUTPUT — which is the only part of the prompt that mechanisms 2 and 3 act on.
+
+    Why it matters in THIS stack: prompt_tokens are BIMODAL, p50 ~15.8k but p90
+    ~253k (mem_6868). The median request has nothing to trim; the tail is long agent
+    loops where tool results accumulate. Adopting a paper's 44.7% token reduction
+    measured on someone else's workload, without this field, would be guessing.
+
+    Bounded on purpose: the log is a JSONL file on a filesystem with ~6.7 GB free and
+    this runs on EVERY request, so the per-tool map is capped at top_n entries
+    (largest first) with the remainder folded into __other__.
+
+    NOT used for routing. Nothing in classify() reads this: it is a measurement, and
+    adding a routing input here would change behaviour on live traffic.
+    """
+    count = total = largest = 0
+    by_tool: dict = {}
+    for m in messages or []:
+        if not isinstance(m, dict) or m.get("role") != "tool":
+            continue
+        b = _content_len(m.get("content"))
+        if b <= 0:
+            continue
+        count += 1
+        total += b
+        if b > largest:
+            largest = b
+        name = m.get("name") or m.get("tool_name") or "unnamed"
+        by_tool[name] = by_tool.get(name, 0) + b
+
+    top = dict(sorted(by_tool.items(), key=lambda kv: -kv[1])[:top_n])
+    if len(by_tool) > top_n:
+        top["__other__"] = sum(v for k, v in by_tool.items() if k not in top)
+
+    return {
+        "tool_result_bytes": total,
+        "tool_result_est_tokens": total // 4,   # same 4 chars/token basis as est_tokens()
+        "tool_result_count": count,
+        "tool_result_max": largest,
+        "tool_result_by_tool": top,
+    }
+
+
 def compute_cost(usage: dict, tier: dict) -> float:
+    """Cost in USD. Cached prompt tokens bill at the CACHE-READ price, not full input.
+
+    price_cache_read_usd_per_mtok absent or null => unknown, so fall back to billing
+    every prompt token at the full input price (conservative: never reports a saving
+    it cannot justify).
+    """
     pin = float(tier.get("price_in_usd_per_mtok", 0.0))
     pout = float(tier.get("price_out_usd_per_mtok", 0.0))
+    pcache = tier.get("price_cache_read_usd_per_mtok")
     pt = int(usage.get("prompt_tokens", 0) or 0)
     ct = int(usage.get("completion_tokens", 0) or 0)
+    cached = cached_tokens_from(usage)
+    if pcache is not None and cached:
+        cached = min(cached, pt)
+        return round(((pt - cached) / 1_000_000.0) * pin
+                     + (cached / 1_000_000.0) * float(pcache)
+                     + (ct / 1_000_000.0) * pout, 8)
     return round((pt / 1_000_000.0) * pin + (ct / 1_000_000.0) * pout, 8)
 
 
 # ---------------------------------------------------------------------------
-# Classifier
+# Classifier (SPEC decision 5 + local tools:true from mem_4168)
 # ---------------------------------------------------------------------------
 
 def classify(body: dict) -> tuple[str, str]:
@@ -156,18 +377,20 @@ def classify(body: dict) -> tuple[str, str]:
     msgs = body.get("messages", [])
     text = extract_message_text(msgs)
     tok = prompt_tokens(body)
+    conv_tok = conversation_tokens(body)
 
     # 1. Privacy gate — security first, never leak secrets to cloud
     pg = c.get("privacy_gate", {})
-    if pg.get("enabled", True) and detect_secrets(text, pg.get("patterns", [])):
+    if pg.get("enabled", True) and find_secret(newest_user_text(msgs), pg.get("patterns", [])):
         return "local", "privacy_gate: secrets detected → local only"
 
-    # 2. Image → vision tier (cheap/kimi is the only multimodal tier)
+    # 2. Image → vision tier (cheap = V4.1 Flash, the multimodal tier)
     if has_image(msgs):
         return "cheap", "image content → vision tier"
 
-    # 3. Code → coding tier
-    if is_code(msgs, clf):
+    # 3. Code → coding tier (conversation only — the system prompt contains
+    # 'python'/'docker'/etc. and would otherwise force EVERY request to code)
+    if is_code(conversation_messages(body), clf):
         return "code", "code detected → coding tier"
 
     # 4. Huge prompt → std (glm-5.3, 1M ctx)
@@ -179,11 +402,14 @@ def classify(body: dict) -> tuple[str, str]:
         return "local", "internal task (non-stream, small, JSON) → local"
 
     # 6. Short chat → local (tool-capable now, free)
-    if tok <= int(clf.get("short_chat_token_limit", 4000)):
-        return "local", "short chat → local"
+    # Measured on CONVERSATION tokens (history + newest message), NOT total
+    # prompt_tokens. System prompt + tool schemas are a ~constant ~20k overhead
+    # that made this threshold unreachable against total tokens.
+    if conv_tok <= int(clf.get("short_chat_token_limit", 4000)):
+        return "local", "short chat (conv tokens) → local"
 
-    # 7. Default → cheap (kimi-k2.6)
-    return "cheap", "default → cheap (kimi-k2.6)"
+    # 7. Default → cheap (default + vision tier)
+    return "cheap", "default → cheap"
 
 
 # ---------------------------------------------------------------------------
@@ -210,6 +436,38 @@ def sanitize_messages(messages: list, scfg: dict) -> list:
             out.append({"role": role, "content": scfg.get("null_content_replacement", "")})
         else:
             out.append(m)
+    return out
+
+
+def strip_local_only(messages: list, gate: dict) -> list:
+    """Strip local-only recall content before a cloud-bound request.
+
+    The memory filter injects a recall block (a system message) that may contain
+    a section delimited by the local-only marker. That section must never reach
+    a cloud provider. Replace it with a placeholder; the caller skips this for
+    the local tier (no-op). Marker string must match
+    memory_core.LOCAL_ONLY_SECTION_MARKER.
+    """
+    marker = gate.get("local_only_marker", "LOCAL-ONLY CONTEXT (do not send to cloud):")
+    placeholder = gate.get("removed_placeholder", "[local-only context removed]")
+    if not marker:
+        return messages
+    # The local-only section ends at the next known section header (or end of string).
+    term = r"(?=\n(?:Source Policy:|User's Current Question:)|$)"
+    pat = re.compile(re.escape(marker) + r".*?" + term, re.DOTALL)
+    out = []
+    stripped = 0
+    for m in messages:
+        content = m.get("content")
+        if isinstance(content, str) and marker in content:
+            cleaned = pat.sub(placeholder, content)
+            if cleaned != content:
+                stripped += 1
+            out.append({**m, "content": cleaned})
+        else:
+            out.append(m)
+    if stripped:
+        print(f"[privacy-gate] stripped local-only content from {stripped} message(s) before cloud request", flush=True)
     return out
 
 
@@ -292,6 +550,109 @@ def write_spend(log_dir: str, entry: dict) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Spend summary — READ-ONLY reporting over spend.jsonl (added 2026-09-19)
+# ---------------------------------------------------------------------------
+
+def summarize_spend(log_dir: str, days: int = 7, now_ts: Optional[float] = None) -> dict:
+    """Roll up spend.jsonl into per-tier requests, share, tokens, cost, latency.
+
+    READ-ONLY: opens the log for reading only and never writes anything. A
+    missing file and unparseable lines are tolerated (counted, never fatal) —
+    a reporting endpoint must not be able to take the router down.
+
+    days=0 means "all time". Timestamps are fixed-width UTC ISO ("%Y-%m-%dT%H:%M:%SZ"),
+    so the window filter is a plain string compare — no date parsing, no timezone
+    ambiguity, no dependency.
+    """
+    now = now_ts if now_ts is not None else time.time()
+    cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - days * 86400)) if days else ""
+    path = os.path.join(log_dir, "spend.jsonl")
+
+    tiers: dict = {}
+    routed: dict = {}
+    totals = {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0,
+              "cached_tokens": 0, "cost_usd": 0.0, "fallbacks": 0, "failed": 0}
+    bad_lines = 0
+
+    def bucket(key: str) -> dict:
+        return tiers.setdefault(key or "unknown", {
+            "requests": 0, "prompt_tokens": 0, "completion_tokens": 0,
+            "cached_tokens": 0, "cost_usd": 0.0, "latency_ms_sum": 0, "latency_n": 0,
+            "fallbacks": 0, "failed": 0})
+
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    e = json.loads(line)
+                except Exception:
+                    bad_lines += 1
+                    continue
+                ts = e.get("ts") or ""
+                if cutoff and (not ts or ts < cutoff):
+                    continue
+                b = bucket(e.get("served_tier"))
+                b["requests"] += 1
+                totals["requests"] += 1
+                for k in ("prompt_tokens", "completion_tokens", "cached_tokens"):
+                    v = e.get(k) or 0
+                    if isinstance(v, (int, float)):
+                        b[k] += v
+                        totals[k] += v
+                cost = e.get("cost_usd") or 0.0
+                if isinstance(cost, (int, float)):
+                    b["cost_usd"] += cost
+                    totals["cost_usd"] += cost
+                lat = e.get("latency_ms")
+                if isinstance(lat, (int, float)):
+                    b["latency_ms_sum"] += lat
+                    b["latency_n"] += 1
+                if e.get("fallback"):
+                    b["fallbacks"] += 1
+                    totals["fallbacks"] += 1
+                if e.get("status") != "ok":
+                    b["failed"] += 1
+                    totals["failed"] += 1
+                rk = e.get("routed_tier") or "unknown"
+                routed[rk] = routed.get(rk, 0) + 1
+
+    n = totals["requests"]
+    by_tier = []
+    for k, b in sorted(tiers.items(), key=lambda kv: -kv[1]["requests"]):
+        by_tier.append({
+            "served_tier": k,
+            "requests": b["requests"],
+            "share_pct": round(100.0 * b["requests"] / n, 2) if n else 0.0,
+            "prompt_tokens": b["prompt_tokens"],
+            "completion_tokens": b["completion_tokens"],
+            "cached_tokens": b["cached_tokens"],
+            "cache_hit_pct": (round(100.0 * b["cached_tokens"] / b["prompt_tokens"], 1)
+                              if b["prompt_tokens"] else None),
+            "cost_usd": round(b["cost_usd"], 6),
+            "avg_latency_ms": int(b["latency_ms_sum"] / b["latency_n"]) if b["latency_n"] else None,
+            "fallbacks": b["fallbacks"],
+            "failed": b["failed"],
+        })
+    totals["cost_usd"] = round(totals["cost_usd"], 6)
+    totals["cache_hit_pct"] = (round(100.0 * totals["cached_tokens"] / totals["prompt_tokens"], 1)
+                               if totals["prompt_tokens"] else None)
+    return {
+        "window_days": days,
+        "since": cutoff or None,
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+        "total_requests": n,
+        "totals": totals,
+        "by_served_tier": by_tier,
+        "by_routed_tier": [{"routed_tier": k, "requests": v}
+                           for k, v in sorted(routed.items(), key=lambda kv: -kv[1])],
+        "unreadable_lines": bad_lines,
+    }
+
+
+# ---------------------------------------------------------------------------
 # App + auth
 # ---------------------------------------------------------------------------
 
@@ -335,6 +696,12 @@ def _upstream_body(body: dict, tier: dict, stream: bool) -> dict:
     b["stream"] = stream
     if tier.get("stream_usage") and stream:
         b.setdefault("stream_options", {"include_usage": True})
+    # OpenRouter provider routing (e.g. steer away from a flaky upstream).
+    # Configured per-tier in config.json as "provider_preferences".
+    # Added 2026-09-13: ignore Together (mid-stream drops → "Upstream error
+    # from Together: h2 protocol error"), still allow other provider fallbacks.
+    if tier.get("provider_preferences"):
+        b["provider"] = tier["provider_preferences"]
     return b
 
 
@@ -358,6 +725,22 @@ def _inject_notice(resp_json: dict, notice: str) -> dict:
 @app.get("/health")
 async def health():
     return {"status": "ok", "service": "sentra-router-v2"}
+
+
+@app.get("/spend/summary")
+async def spend_summary(request: Request, days: int = 7):
+    """READ-ONLY spend roll-up. Same Bearer auth as /v1/*; writes nothing.
+
+    days=7 default; days=0 means all time.
+    """
+    if not check_auth(request):
+        return JSONResponse(status_code=401, content={"error": {"message": "invalid or missing API key"}})
+    try:
+        days = max(0, min(int(days), 3650))
+    except Exception:
+        days = 7
+    return JSONResponse(status_code=200, content=summarize_spend(
+        cfg()["router"]["spend_log_dir"], days=days))
 
 
 @app.get("/v1/models")
@@ -386,8 +769,9 @@ async def chat_completions(request: Request):
 
     # 1. Privacy gate — always first, overrides forced tier + classifier (never leak to cloud)
     pg = c.get("privacy_gate", {})
-    privacy = pg.get("enabled", True) and detect_secrets(
-        extract_message_text(body.get("messages", [])), pg.get("patterns", []))
+    matched_pattern = pg.get("enabled", True) and find_secret(
+        newest_user_text(body.get("messages", [])), pg.get("patterns", []))
+    privacy = bool(matched_pattern)
 
     # 2. Forced-tier passthrough (sentra-local/cheap/std/code) OR classifier (sentra-auto)
     if privacy:
@@ -424,6 +808,9 @@ async def chat_completions(request: Request):
         up_msgs = body.get("messages", [])
         if tier_key in c.get("sanitizer", {}).get("tiers", []):
             up_msgs = sanitize_messages(up_msgs, c["sanitizer"])
+        # privacy redaction: strip local-only recall before ANY cloud tier (local = no-op)
+        if tier_key != "local" and c.get("memory_privacy_gate", {}).get("enabled", True):
+            up_msgs = strip_local_only(up_msgs, c.get("memory_privacy_gate", {}))
         up_body = dict(body)
         up_body["messages"] = up_msgs
 
@@ -486,8 +873,10 @@ async def chat_completions(request: Request):
         if privacy:
             return JSONResponse(status_code=403, content={"error": {
                 "message": "router: secrets detected in prompt and local tier unavailable — "
-                           "request denied to protect credentials (never sent to cloud).",
-                "type": "privacy_deny", "errors": errors}})
+                           "request denied to protect credentials (never sent to cloud). "
+                           f"Matched pattern: {matched_pattern}",
+                "type": "privacy_deny", "matched_pattern": matched_pattern,
+                "errors": errors}})
         return JSONResponse(status_code=502, content={"error": {
             "message": f"router: all tiers failed (tried {chain}). Reasons: {errors}. "
                        "Check backend status / API keys.",
@@ -516,8 +905,28 @@ async def chat_completions(request: Request):
 
 
 def _spend_entry(body, routed, served, usage, start, reason, fallback, errors=None) -> dict:
+    """One spend-log line.
+
+    Added 2026-09-21 (mem_6836) — the four fields that make the fixed overhead and the
+    cache-hit rate MEASURABLE instead of estimated:
+      system_tokens  — the persona + memory-recall injection
+      tools_tokens   — the advertised tool schemas (the ~20k claim's other half)
+      cached_tokens  — prompt tokens served from the provider's cache
+      cache_hit_pct  — cached_tokens / prompt_tokens
+
+    Added 2026-09-24 (harness-lab Phase 0, SoL-Pi mechanism 3): the tool_result_*
+    fields, which measure the OBSERVATION CHANNEL — the part of the prompt mechanisms
+    2 and 3 act on. Compare tool_result_est_tokens against prompt_tokens to get the
+    share of a request that is tool output; compare tool_result_bytes across requests
+    in one conversation to see whether the channel is COMPOUNDING (the tail behaviour)
+    or flat (in which case there is nothing here to trim and the mechanism is a dud
+    for this workload — that is a result, not a failure).
+    """
     c = cfg()
     tier = c["tiers"].get(served) if served else None
+    u = usage or {}
+    pt = u.get("prompt_tokens")
+    cached = cached_tokens_from(u)
     entry = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "request_model": body.get("model"),
@@ -527,9 +936,16 @@ def _spend_entry(body, routed, served, usage, start, reason, fallback, errors=No
         "routing_reason": reason,
         "fallback": fallback,
         "latency_ms": int((time.time() - start) * 1000),
-        "prompt_tokens": (usage or {}).get("prompt_tokens"),
-        "completion_tokens": (usage or {}).get("completion_tokens"),
-        "cost_usd": compute_cost(usage or {}, tier) if (tier and usage) else None,
+        "prompt_tokens": pt,
+        "conv_tokens": conversation_tokens(body),
+        "system_tokens": system_tokens(body),
+        "tools_tokens": tools_tokens(body),
+        "cached_tokens": cached,
+        "cache_hit_pct": (round(100.0 * cached / pt, 1)
+                          if isinstance(pt, (int, float)) and pt else None),
+        "completion_tokens": u.get("completion_tokens"),
+        **tool_result_stats(body.get("messages", [])),
+        "cost_usd": compute_cost(u, tier) if (tier and usage) else None,
         "status": "ok" if served else "failed",
         "errors": errors or [],
     }

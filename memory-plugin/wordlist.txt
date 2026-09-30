@@ -1,0 +1,37 @@
+# STT Wordlist — homophones / misspellings the ASR produces.
+# Consumed by the Memory Filter v5.2 wordlist normalizer (inlet + outlet).
+#
+# Format: one  "<wrong spelling> -> <canonical spelling>"  pair per line.
+#   - '#' comment lines and blank lines are ignored.
+#   - Case is handled automatically: "centra -> Sentra" also fixes Centra, CENTRA, CentrA.
+#   - Edits apply on the NEXT message — no restart needed (mtime-cached).
+#   - Add a new pair each time the STT mangles a different word.
+#
+# ── STANDING CAUTION ──
+# This file SILENTLY REWRITES TEXT IN TRANSIT — words change before anyone sees
+# them, so a message may not say what it appears to say. As this list grows it
+# WILL collide with a real word/name/place/product and silently corrupt it.
+# Rewrites are irreversible: stored memories keep the canonical form, so the
+# original evidence is gone. RULES: add ONLY frequent, CONFIRMED STT errors,
+# never hypotheticals; ask "could this be a real word we'd ever type?" first;
+# comment every entry (why + date); verify ONLY host-side (cat/md5) or via a
+# direct raw read — never judge from a chat paste (the display loopback
+# rewrites the output); audit this list quarterly.
+
+centra -> Sentra
+
+# ── EXAMPLE OF A REMOVAL ──
+# Suppose the list once held "sandra -> Sentra". Remove it: "Sandra" is a REAL FIRST
+# NAME and therefore a plausible customer or household name, so inlet() would rewrite
+# it to "Sentra" before the model ever read it, and a note about a person called Sandra
+# would reach the model — and be spoken back — as "Sentra". That is the exact collision
+# the caution above predicts.
+# "centra -> Sentra" is KEPT: it is the assistant's own name being mis-transcribed, which
+# is the intended use of this list.
+
+# DEPLOYMENT NOTE: this file is the CANONICAL SOURCE in the repo.
+# The RUNNING copy is /app/backend/data/wordlist.txt INSIDE the Open WebUI container.
+# Editing this file alone does NOT change behaviour — it must be re-pushed, e.g.:
+#   docker cp wordlist.txt openwebui:/app/backend/data/wordlist.txt
+# (see openwebui/owui-post-rebuild.sh, SECTION 3). The normaliser is mtime-cached, so the
+# change applies on the NEXT message with no restart.
