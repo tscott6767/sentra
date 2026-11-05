@@ -42,7 +42,7 @@ sentra/
 │   ├── memory-protocol.md      # elaboration: store triggers, search strategy, layers
 │   └── ralph-loop.md           # Ralph Loop v1.2 job-card template
 │
-├── memory-plugin/              # memory + knowledge system v5.2.1 (vendored, self-contained)
+├── memory-plugin/              # memory + knowledge system v5.5.0 (vendored, self-contained)
 ├── privacy-gate/               # local-only content is stripped before any cloud request
 ├── sentra-router/              # budget model router + redaction choke point (FastAPI)
 ├── mcp-exec/                   # server-side code-execution sandbox
@@ -60,7 +60,7 @@ sentra/
 
 ## The pieces, briefly
 
-- **Memory + knowledge v5.2.1** — SQLite + a **local** embedding model, semantic gated
+- **Memory + knowledge v5.5.0** — SQLite + a **local** embedding model, semantic gated
   recall, auto-store/auto-recall, source policies, privacy tiers, optional Obsidian sync.
   Runs as an Open WebUI Filter + Tool pair.
 - **Privacy gate** — every stored item carries a tier. Content that is not `cloud_ok` is

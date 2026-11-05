@@ -1,4 +1,4 @@
-# Memory & Knowledge Plugin (v5.2.1)
+# Memory & Knowledge Plugin (v5.5.0)
 
 The durable memory layer of the Sentra core. It gives a stock Open WebUI deployment
 long-term, self-hosted memory: facts, decisions, infrastructure state and preferences
@@ -17,6 +17,8 @@ to a third-party embedding API.
 | `migrate_v5.py` | Schema check + function cleanup + core installation |
 | `install.sh` | Standalone installer (for bare-metal / non-compose installs) |
 | `wordlist.txt` | STT homophone normaliser data (see below) |
+
+> **Version note.** The components version independently: `memory_filter.py` is **v5.5.0**, `memory_tool.py` is **v5.2.1**, `memory_core.py` is unversioned. The plugin as a whole is referred to as **v5.5.0**.
 
 ## How it's wired in this repo
 
