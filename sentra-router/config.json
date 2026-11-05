@@ -13,6 +13,7 @@
     "timeout_seconds": 120,
     "retries": 0,
     "fallback_notice": true,
+    "served_model_notice": "status_event",
     "local_upstream_stream": false,
     "spend_log_dir": "/data/spend"
   },
@@ -47,11 +48,11 @@
         "coding": false,
         "context_tokens": 1048576
       },
-      "price_in_usd_per_mtok": 0.15,
-      "price_out_usd_per_mtok": 0.6,
+      "price_in_usd_per_mtok": 0.045,
+      "price_out_usd_per_mtok": 0.5,
       "price_cache_read_usd_per_mtok": 0.003,
       "provider_preferences": { "ignore": ["Together"], "allow_fallbacks": true },
-      "note": "DEFAULT tier + vision tier + fallback for local. SWAPPED 2026-09-11: kimi-k2.6 → deepseek/deepseek-v4.1-flash (V4.1 Flash, native vision text+image, 1M ctx). Off-peak OpenRouter prices $0.15/$0.60 per Mtok (peak 2x weekday 01-04 & 06-10 UTC); cache read $0.003/M not logged separately. context_tokens=1048576 (nominal 1M). Verify at probe."
+      "note": "DEFAULT tier + vision tier + fallback for local. SWAPPED 2026-09-11: kimi-k2.6 → deepseek/deepseek-v4.1-flash (V4.1 Flash, native vision text+image, 1M ctx). *** PRICES CORRECTED 2026-11-02: 0.15/0.60 → 0.045/0.50 *** (OpenRouter live list read from /api/v1/models; the Sept figures were stale and OVERSTATED input ~3.3x, inflating the spend log). Off-peak list price — peak 2x weekday 01-04 & 06-10 UTC → 0.09/1.00. price_cache_read 0.003/M is UNVERIFIED against the new price and may also be stale; cache reads are not logged separately. context_tokens=1048576 (nominal 1M). Verify at probe."
     },
     "std": {
       "provider": "openrouter",
@@ -67,11 +68,11 @@
         "coding": false,
         "context_tokens": 1000000
       },
-      "price_in_usd_per_mtok": 1.15,
-      "price_out_usd_per_mtok": 3.50,
+      "price_in_usd_per_mtok": 0.08,
+      "price_out_usd_per_mtok": 3.6,
       "price_cache_read_usd_per_mtok": null,
       "provider_preferences": { "ignore": ["Together"], "allow_fallbacks": true },
-      "note": "Huge-context tier (>150K tokens) + std fallback. price_cache_read is null = UNKNOWN (no cache note from the provider) -> compute_cost falls back to full input price, never claims a saving it cannot justify. 1M ctx per SPEC. Fill this in if z-ai/glm-5.3 caching is confirmed."
+      "note": "Huge-context tier (>150K tokens) + std fallback. *** PRICES CORRECTED 2026-11-02: 1.15/3.50 → 0.08/3.60 *** (OpenRouter live list read from /api/v1/models — the old input figure was ~14x HIGH, badly inflating the spend log). KEEP ON OPENROUTER: CheaperInference lists the SAME model at 0.77/2.42 (blended 1.1825) vs OpenRouter 0.08/3.60 (blended 0.96) on a 3:1 in:out blend — a CI provider swap is NOT justified as of 2026-11-02. CI only wins on strongly output-heavy traffic (break-even ~1.7:1 in:out; CI output 2.42 < our 3.60). price_cache_read is null = UNKNOWN (no cache note from the provider) -> compute_cost falls back to full input price, never claims a saving it cannot justify. 1M ctx per SPEC."
     },
     "code": {
       "provider": "openrouter",
@@ -87,11 +88,11 @@
         "coding": true,
         "context_tokens": 1048576
       },
-      "price_in_usd_per_mtok": 0.15,
-      "price_out_usd_per_mtok": 0.6,
+      "price_in_usd_per_mtok": 0.045,
+      "price_out_usd_per_mtok": 0.5,
       "price_cache_read_usd_per_mtok": 0.003,
       "provider_preferences": { "ignore": ["Together"], "allow_fallbacks": true },
-      "note": "Coding tier. SWAPPED 2026-09-11: deepseek-v4-flash-0731 (staged 09-09, never deployed, now SUPERSEDED — DeepSeek retired it, old aliases route to V4.1) → deepseek/deepseek-v4.1-flash. V4.1 Flash (CED MoE, 552B backbone / 8-16B active per token) beats V4 Flash + V4 Pro on every shared agent/coding benchmark (DeepSWE 54.4→74.2, Terminal-Bench 2.1 82.7→90.6, CyberGym 76.7→88.1 — DeepSeek-published; independent reruns pending). Native vision in base. Off-peak OpenRouter $0.15/$0.60 per Mtok (peak 2x weekday 01-04 & 06-10 UTC); cache read $0.003/M not logged separately. context_tokens=1048576 (nominal 1M). Verify at probe."
+      "note": "Coding tier. SWAPPED 2026-09-11: deepseek-v4-flash-0731 (staged 09-09, never deployed, now SUPERSEDED — DeepSeek retired it, old aliases route to V4.1) → deepseek/deepseek-v4.1-flash. V4.1 Flash (CED MoE, 552B backbone / 8-16B active per token) beats V4 Flash + V4 Pro on every shared agent/coding benchmark (DeepSWE 54.4→74.2, Terminal-Bench 2.1 82.7→90.6, CyberGym 76.7→88.1 — DeepSeek-published; independent reruns pending). Native vision in base. *** PRICES CORRECTED 2026-11-02: 0.15/0.60 → 0.045/0.50 *** (OpenRouter live list; Sept figures were stale, OVERSTATING input ~3.3x). Off-peak list price — peak 2x weekday 01-04 & 06-10 UTC → 0.09/1.00. price_cache_read 0.003/M UNVERIFIED against the new price. context_tokens=1048576 (nominal 1M). Verify at probe."
     }
   },
   "model_aliases": {

@@ -1,12 +1,24 @@
 """
-title: Memory Filter v5.2
+title: Memory Filter
 author: household-ai
 description: Auto-recall and auto-store for persistent memory — adds pattern-based tagging,
              technical content extraction, trivial-exchange filtering, and STT
              wordlist normalization (homophone/misspelling rewriting, e.g. Centra->Sentra).
              Safety net for models that don't proactively call memory_store.
-version: 5.2.0
+version: 5.5.0
 """
+
+# CHANGELOG — the version string above is the only machine-readable marker; keep it honest.
+# It is the answer to "is the DEPLOYED Function current?", and until 2026-11-04 it lied:
+# the body declared 5.2.0 while already carrying 5.2.x logic, which made the question
+# unanswerable by inspection. Bump it on every change.
+#   5.5.0  2026-11-04  TRANSIENT-MARKER GUARD: never auto-store a reply carrying a per-request
+#                      router marker ([SENTRA-TIER / [router: ). Kill switch SENTRA_TRANSIENT_GUARD=0.
+#   5.4.0  2026-11-02  AUTO-STORE GUARDS: automation-prompt + exact-repeat suppression.
+#                      Kill switch SENTRA_AUTOSTORE_GUARD=0.
+#                      STAGED THAT DAY AND NEVER PASTED — confirmed 2026-11-04: the live Function
+#                      was still the pre-fix body (zero `Auto-store SKIPPED (v5.4)` log lines).
+#                      So this single paste carries 5.4.0 AND 5.5.0 together.
 
 import os
 import sys
@@ -189,6 +201,108 @@ def _is_trivial(user_text: str, asst_text: str) -> bool:
     return False
 
 
+# ── v5.4 AUTO-STORE GUARDS (2026-11-02) ──────────────────────────────────────
+# The auto-store path wrote one memory per exchange, including the automation's
+# OWN instruction text as the "user" turn — the same wide prompt re-stored on
+# every run — three daily automations had each piled up 5+ duplicate copies.
+# Those records match every query about their own topic and outrank the narrow
+# record holding the answer: 2026-11-02 memory-eval measured KIR R@1 0.60 -> 0.30.
+# Evidence + arithmetic: see the memory-ranking deploy note in the maintainer's stack.
+# Kill switch (no code change, no restart): SENTRA_AUTOSTORE_GUARD=0
+AUTOSTORE_GUARD = os.environ.get("SENTRA_AUTOSTORE_GUARD", "1").strip().lower() \
+    not in ("0", "false", "no", "off")
+
+# An automation's instruction text, never a record of anything. Explicit list so
+# that a user's own long pastes are never caught by a "looks like a prompt" guess.
+# ADD A NEW OPENING LINE HERE when a new automation is created.
+AUTOMATION_PROMPT_OPENERS = (
+    "you are sentra's ",
+    "you are running the ",
+    "you are performing ",
+    "respond with exactly the following text",
+)
+# A FALSE-POSITIVE guard, not a provenance test. "You are performing well, and
+# I think you should keep going with this approach" is a real sentence a user could
+# type; it must not be swallowed. 120 chars clears every automation prompt
+# measured on 2026-11-02. Accepted trade: a sub-120-char automation prompt would
+# still be stored.
+AUTOMATION_PROMPT_MIN_CHARS = 120
+
+# Exact-repeat window. The corpus grows ~50/day, so 1000 ids is ~3 weeks — well
+# past the daily-run repeat interval for every automation that logs.
+AUTOSTORE_DUP_SCAN = 1000
+AUTOSTORE_DUP_PREFIX = 200
+
+
+def _collapse(text: str) -> str:
+    """Whitespace-collapsed text, so reflowed copies still compare equal."""
+    return " ".join((text or "").split())
+
+
+def _is_automation_prompt(user_text: str) -> bool:
+    """True when the 'user' turn is an automation's own instruction text."""
+    t = _collapse(user_text).lower()
+    if len(t) < AUTOMATION_PROMPT_MIN_CHARS:
+        return False
+    return any(t.startswith(o) for o in AUTOMATION_PROMPT_OPENERS)
+
+
+def _already_stored(user_id: str, user_text: str) -> bool:
+    """True when this user already has a memory beginning with the same text.
+
+    Fails OPEN: if the check itself errors, the exchange is stored as before.
+    """
+    prefix = _collapse(user_text)[:AUTOSTORE_DUP_PREFIX]
+    if not prefix:
+        return False
+    try:
+        mc = _ensure_core()
+        with mc.db_connect() as conn:
+            rows = conn.execute(
+                "SELECT substr(user_msg, 1, ?) FROM memories "
+                "WHERE user_id=? AND deleted_at IS NULL ORDER BY id DESC LIMIT ?",
+                (AUTOSTORE_DUP_PREFIX * 3, user_id, AUTOSTORE_DUP_SCAN)).fetchall()
+    except Exception as e:
+        logger.warning(f"autostore dup check failed, storing anyway: {e}")
+        return False
+    for row in rows:
+        stored = row[0] if row else ""
+        if _collapse(stored)[:AUTOSTORE_DUP_PREFIX] == prefix:
+            return True
+    return False
+
+
+# ── v5.5 TRANSIENT-MARKER GUARD (2026-11-04) ────────────────────────────────
+# The router injects a PER-REQUEST identity line into the model's context:
+#   [SENTRA-TIER <tier> | reason <why> | model <name> | tools=.. vision=.. coding=..]
+# and, on the non-stream path, prepends a human notice into the reply CONTENT:
+#   [router: <requested> -> <served model>]
+#
+# Both are facts about ONE request. A memory is not. Storing one turns "the tier that
+# answered this request" into "I am the local tier" — a durable identity claim that a
+# DIFFERENT model reads back later, in a different conversation, as though it were
+# always true. Observed 2026-11-04 (mem_10071): the four tier acceptance-test chats
+# referenced each other ("you've now asked this of all three conversational tiers"),
+# and one tier had to publish a correction to a prior session.
+#
+# The marker is not the poison — it is the LABEL. We skip labelled exchanges because a
+# labelled reply is BY CONSTRUCTION a report of which tier served one request, which is
+# exactly what must not become durable. Do NOT "fix" this by STRIPPING the marker
+# instead of skipping: stripping removes the fingerprint and leaves the claim.
+#
+# Known limitation, accepted: a model that describes its own tier WITHOUT echoing the
+# marker is not caught. This is a proxy, not a proof.
+# Kill switch, same shape as the v5.4 guard: SENTRA_TRANSIENT_GUARD=0
+TRANSIENT_GUARD = os.environ.get("SENTRA_TRANSIENT_GUARD", "1").strip().lower() \
+    not in ("0", "false", "no", "off")
+TRANSIENT_MARKERS = ("[SENTRA-TIER", "[router: ")
+
+
+def _carries_transient_marker(asst_text: str) -> bool:
+    """True when the assistant's reply carries a per-request router marker."""
+    return any(m in (asst_text or "") for m in TRANSIENT_MARKERS)
+
+
 class Filter:
     def __init__(self):
         _ensure_core()
@@ -282,6 +396,15 @@ class Filter:
             if not asst_text:
                 return body
 
+            # ── v5.5: never store a per-request identity report ──
+            # Runs FIRST: this reply is a report about one request, not a household fact,
+            # and _is_trivial() would otherwise keep it (its paths match STORE_PATTERNS,
+            # which is what makes these records unusually easy to recall later).
+            if TRANSIENT_GUARD and _carries_transient_marker(asst_text):
+                logger.info(
+                    "Auto-store SKIPPED (v5.5): reply carries a per-request router marker")
+                return body
+
             # Find the corresponding user message
             user = next(
                 (m for m in reversed(messages) if m.get("role") == "user"), None)
@@ -302,6 +425,17 @@ class Filter:
             # Skip if this looks like a tool-call result or system prompt
             if user_text.startswith("Respond with exactly the following text"):
                 return body
+
+            # ── v5.4 auto-store guards (2026-11-02) ──
+            if AUTOSTORE_GUARD:
+                if _is_automation_prompt(user_text):
+                    logger.info(
+                        "Auto-store SKIPPED (v5.4): automation prompt text, not a record")
+                    return body
+                if _already_stored(user_id, user_text):
+                    logger.info(
+                        "Auto-store SKIPPED (v5.4): identical user text already stored")
+                    return body
 
             # ── v5.1: Skip trivial exchanges ──
             if _is_trivial(user_text, asst_text):

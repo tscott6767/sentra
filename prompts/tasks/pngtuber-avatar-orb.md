@@ -103,7 +103,7 @@ the artwork identical and change ONLY the accent glow colour, then re-render:
 
 - Owner — electric blue
 - Partner — emerald green
-- Paul — warm amber
+- Third party — warm amber
 - Shared / neutral / unattributed — violet
 
 State this accent colour explicitly at the start of the prompt when you want a

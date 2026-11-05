@@ -223,6 +223,79 @@ def tier_label(tier_key: str, tier: dict) -> str:
     return model.split("/")[-1] if "/" in model else model
 
 
+def _capability_line(tier_key: str, is_fallback: bool, reason: str = "") -> str:
+    """The one line that tells the MODEL which tier is answering it, and WHY.
+
+    Added 2026-11-04 (mem_10057 / mem_10060). The existing served_model_notice status
+    line informs the HUMAN: it is emitted DOWNSTREAM to OWUI and deliberately kept out
+    of the model's context (see _served_status_line). Nothing told the model anything,
+    so an identical static system prompt ran on every tier — a tier with vision=NO would
+    still be handed an image task and fail at the provider.
+
+    `reason` added the same day, from the acceptance test: asked *why* it had been routed
+    to `std`, that tier guessed the >150K-token rule with "confidence medium" — the alias
+    had in fact been forced. A WHAT without a WHY is a gap a model fills with a confident
+    wrong answer. The reason is already computed by the caller and logged; passing it
+    costs no new logic and ~10 tokens.
+
+    FACTS ONLY — no quality claim. A self-report of competence injected into every prompt
+    would be three failures at once: an unverifiable claim, a persona in disguise
+    (SPEC.md §6 "single agent, many channels, no personas"), and a self-flattery vector.
+    Constraints are useful even unverified (they stop the model accepting work it cannot
+    do); compliments are just bias. Detail lives in the deployment's generated
+    capability map — the model PULLs that if it needs more, which
+    is why this line stays short.
+
+    Format v1.1. (Keep the generator and this block in step.)
+    """
+    t = cfg()["tiers"][tier_key]
+    cap = t.get("capabilities", {})
+
+    def mark(k: str) -> str:
+        return "yes" if cap.get(k) else "NO"
+
+    base = str(t.get("model", "")).rsplit("/", 1)[-1]
+    if base.endswith(".gguf"):
+        base = base[:-5]
+    fb = " (FALLBACK - requested tier unavailable)" if is_fallback else ""
+    why = f"| reason {reason} " if reason else ""
+    return (
+        f"[SENTRA-TIER {tier_key}{fb} "
+        f"{why}"
+        f"| model {base or 'unknown'} "
+        f"| context {cap.get('context_tokens', 'unknown')} tokens "
+        f"| tools={mark('tools')} vision={mark('vision')} coding={mark('coding')} "
+        f"| detail the deployment capability map]"
+    )
+
+
+def _inject_capability_line(messages: list, tier_key: str, is_fallback: bool,
+                            reason: str = "") -> list:
+    """Prepend the tier line to the FIRST system message.
+
+    MERGED into the existing system message rather than added as a second one: every
+    provider we route to accepts a single leading system message and some are ambiguous
+    about a second. If there is no system message, one is inserted at the front.
+    Non-system messages are never reordered.
+
+    SAFE FOR ROUTING: classify() and its helpers read conversation_messages() (non-system
+    only), so this line can never change which tier is chosen. It only adds ~45 prompt
+    tokens to the spend log's system_tokens.
+
+    The line is deterministic per tier, so a provider's prompt-cache prefix stays stable
+    within a tier. A fallback changes the line — which is correct, the context genuinely
+    changed.
+    """
+    line = _capability_line(tier_key, is_fallback, reason)
+    out = list(messages or [])
+    for i, m in enumerate(out):
+        if (isinstance(m, dict) and m.get("role") == "system"
+                and isinstance(m.get("content"), str)):
+            out[i] = {**m, "content": line + "\n\n" + m["content"]}
+            return out
+    return [{"role": "system", "content": line}] + out
+
+
 def cached_tokens_from(usage: dict) -> int:
     """Cache-READ prompt tokens reported by the upstream. 0 = no hit reported.
 
@@ -510,7 +583,14 @@ def message_chunks(message: dict, model: str, finish_reason: str) -> list:
     return chunks
 
 
-def sse_stream(chunks: list) -> AsyncIterator[bytes]:
+def sse_stream(chunks: list, prefix: Optional[str] = None) -> AsyncIterator[bytes]:
+    """Yield OpenAI-style SSE frames, optionally preceded by a raw prefix frame.
+
+    `prefix` is the router's served-model status frame (see `_served_status_line`) and
+    MUST already be a complete SSE frame — i.e. end in a blank line. Added 2026-11-02.
+    """
+    if prefix:
+        yield prefix.encode()
     for ch in chunks:
         yield f"data: {json.dumps(ch)}\n\n".encode()
     yield b"data: [DONE]\n\n"
@@ -553,6 +633,17 @@ def write_spend(log_dir: str, entry: dict) -> None:
 # Spend summary — READ-ONLY reporting over spend.jsonl (added 2026-09-19)
 # ---------------------------------------------------------------------------
 
+def _norm_error(text: str) -> str:
+    """Collapse the volatile parts of an upstream error so distinct CAUSES group together.
+
+    Applied ONLY to the failure_reasons roll-up; the raw string stays in spend.jsonl untouched.
+    Added 2026-11-02 — "135 failed" is not actionable, "132 x credit exhaustion" is.
+    """
+    s = re.sub(r"[0-9a-fA-F]{16,}", "<id>", str(text))
+    s = re.sub(r"\d{3,}", "<n>", s)
+    return s[:200]
+
+
 def summarize_spend(log_dir: str, days: int = 7, now_ts: Optional[float] = None) -> dict:
     """Roll up spend.jsonl into per-tier requests, share, tokens, cost, latency.
 
@@ -570,6 +661,7 @@ def summarize_spend(log_dir: str, days: int = 7, now_ts: Optional[float] = None)
 
     tiers: dict = {}
     routed: dict = {}
+    reasons: dict = {}
     totals = {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0,
               "cached_tokens": 0, "cost_usd": 0.0, "fallbacks": 0, "failed": 0}
     bad_lines = 0
@@ -616,6 +708,12 @@ def summarize_spend(log_dir: str, days: int = 7, now_ts: Optional[float] = None)
                 if e.get("status") != "ok":
                     b["failed"] += 1
                     totals["failed"] += 1
+                    errs = e.get("errors") or []
+                    if not errs:
+                        reasons["<no errors recorded>"] = reasons.get("<no errors recorded>", 0) + 1
+                    for err in errs:
+                        k = _norm_error(err)
+                        reasons[k] = reasons.get(k, 0) + 1
                 rk = e.get("routed_tier") or "unknown"
                 routed[rk] = routed.get(rk, 0) + 1
 
@@ -648,6 +746,8 @@ def summarize_spend(log_dir: str, days: int = 7, now_ts: Optional[float] = None)
         "by_served_tier": by_tier,
         "by_routed_tier": [{"routed_tier": k, "requests": v}
                            for k, v in sorted(routed.items(), key=lambda kv: -kv[1])],
+        "failure_reasons": [{"reason": k, "count": v}
+                            for k, v in sorted(reasons.items(), key=lambda kv: -kv[1])[:10]],
         "unreadable_lines": bad_lines,
     }
 
@@ -722,6 +822,53 @@ def _inject_notice(resp_json: dict, notice: str) -> dict:
     return resp_json
 
 
+def _served_model_label(tier_key: str) -> str:
+    return tier_label(tier_key, cfg()["tiers"][tier_key])
+
+
+def _served_notice_text(requested: str, served_key: str) -> str:
+    """The canonical one-line form: `[router: <requested> -> <served model>]`.
+
+    A reply carrying NO such line did not come through the router — that is the whole
+    point (maintainer, 2026-11-02: "the full one so i can see if its outside the autorouter").
+    """
+    return f"[router: {requested} \u2192 {_served_model_label(served_key)}]"
+
+
+def _served_status_line(requested: str, served_key: str, mode: str) -> Optional[str]:
+    """A complete SSE frame carrying an OWUI `status` event naming the served model.
+
+    Added 2026-11-02. OWUI's middleware lifts a top-level `event` key out of ANY
+    upstream SSE frame and re-emits it through its own event emitter
+    (open-webui utils/middleware.py, streaming_chat_response_handler). That renders
+    the text as the status line above the reply and persists it to the message's
+    statusHistory — so the served model is visible WITHOUT putting anything into the
+    message content: no chat-history pollution, nothing re-sent as context on later
+    turns, nothing in exports.
+
+    Returns None when disabled (mode != "status_event"). Streaming paths only — OWUI's
+    NON-streaming handler has no event channel, so that path uses _served_text_tag().
+    """
+    if mode != "status_event":
+        return None
+    payload = {"event": {"type": "status", "data": {
+        "description": _served_notice_text(requested, served_key),
+        "done": True,
+    }}}
+    return "data: " + json.dumps(payload) + "\n\n"
+
+
+def _served_text_tag(requested: str, served_key: str, mode: str) -> Optional[str]:
+    """Plain-text prefix for the non-streaming return (no event channel there).
+
+    Deliberately also used when mode == "status_event": a non-stream request gets the
+    tag as content rather than nothing, since the status channel is unavailable there.
+    """
+    if mode not in ("status_event", "text_tag"):
+        return None
+    return _served_notice_text(requested, served_key)
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok", "service": "sentra-router-v2"}
@@ -790,6 +937,14 @@ async def chat_completions(request: Request):
 
     want_stream = bool(body.get("stream", False))
     request_has_tools = has_tools(body)
+    request_has_image = has_image(body.get("messages", []))
+    # Served-model visibility (added 2026-11-02). config: router.served_model_notice
+    #   "off"          -> today's behaviour (fallback notice only)
+    #   "status_event" -> OWUI status line on streaming paths (non-polluting) +
+    #                     plain-text tag on the non-stream path
+    #   "text_tag"     -> plain-text tag on the non-stream path only
+    served_notice_mode = c.get("router", {}).get("served_model_notice", "off")
+    requested_model = body.get("model") or "sentra-auto"
     errors: list[str] = []
     served_tier: Optional[str] = None
     upstream_usage: Optional[dict] = None
@@ -804,6 +959,14 @@ async def chat_completions(request: Request):
             errors.append(f"{tier_key}: not tool-capable (skipped)")
             continue
 
+        # vision guard (added 2026-11-02): never offer an IMAGE request to a tier that cannot see.
+        # Without this an image routed to `cheap` (vision), on failure, falls back to `std` (NO
+        # vision) and the upstream answers "No endpoints found that support image input" — a wasted
+        # call and an unattributable failure. Seen 7x in the 2026-10-26..30 window.
+        if request_has_image and not tier.get("capabilities", {}).get("vision", False):
+            errors.append(f"{tier_key}: not vision-capable (skipped)")
+            continue
+
         # sanitizer: only for tiers explicitly listed (dormant by default)
         up_msgs = body.get("messages", [])
         if tier_key in c.get("sanitizer", {}).get("tiers", []):
@@ -811,6 +974,12 @@ async def chat_completions(request: Request):
         # privacy redaction: strip local-only recall before ANY cloud tier (local = no-op)
         if tier_key != "local" and c.get("memory_privacy_gate", {}).get("enabled", True):
             up_msgs = strip_local_only(up_msgs, c.get("memory_privacy_gate", {}))
+        # Served-tier self-awareness (added 2026-11-04). Tells the MODEL which tier is
+        # answering — the status line tells the human, never the model. Runs AFTER
+        # sanitize/redaction so the line is never the thing that gets stripped.
+        # Toggle: router.tier_self_awareness in config.json (absent = "on").
+        if c.get("router", {}).get("tier_self_awareness", "on") != "off":
+            up_msgs = _inject_capability_line(up_msgs, tier_key, is_fallback, reason)
         up_body = dict(body)
         up_body["messages"] = up_msgs
 
@@ -832,10 +1001,16 @@ async def chat_completions(request: Request):
                     continue
                 served_tier = tier_key
                 notice = _notice(routed_tier, tier_key) if is_fallback else None
+                status_line = _served_status_line(requested_model, tier_key, served_notice_mode)
 
                 stream_ctx: dict = {"usage": None}
 
                 async def passthrough():
+                    # Served-model status frame FIRST, before any upstream byte. OWUI
+                    # lifts it out as an event (renders as the status line); it is never
+                    # added to `tail`, so usage extraction is unaffected.
+                    if status_line:
+                        yield status_line.encode()
                     tail = b""
                     async for chunk in resp.aiter_bytes():
                         yield chunk
@@ -888,6 +1063,13 @@ async def chat_completions(request: Request):
     if notice and last_resp_json is not None:
         last_resp_json = _inject_notice(last_resp_json, notice)
 
+    # Served-model tag on the NON-STREAMING return only: the streaming paths carry the
+    # status event instead (OWUI has no event channel on the non-stream path).
+    if not want_stream and last_resp_json is not None:
+        served_tag = _served_text_tag(requested_model, served_tier, served_notice_mode)
+        if served_tag:
+            last_resp_json = _inject_notice(last_resp_json, served_tag)
+
     write_spend(c["router"]["spend_log_dir"], _spend_entry(
         body, routed_tier, served_tier, upstream_usage, start, reason, served_tier != routed_tier))
 
@@ -899,8 +1081,12 @@ async def chat_completions(request: Request):
     if want_stream:
         message = (last_resp_json or {}).get("choices", [{}])[0].get("message", {})
         model = c["tiers"][served_tier]["model"]
-        return StreamingResponse(sse_stream(message_chunks(message, model, finish_reason)),
-                                 status_code=200, media_type="text/event-stream")
+        return StreamingResponse(
+            sse_stream(
+                message_chunks(message, model, finish_reason),
+                prefix=_served_status_line(requested_model, served_tier, served_notice_mode),
+            ),
+            status_code=200, media_type="text/event-stream")
     return JSONResponse(status_code=200, content=last_resp_json)
 
 

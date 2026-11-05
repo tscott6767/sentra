@@ -30,10 +30,8 @@ prompts/
 │   ├── _voice-pocket.md      pocket surface slots
 │   ├── voice-build.py        the builder — the ONLY writer of generated personas
 │   └── pocket-voice-other.md runtime-templated example output
-├── workflows/
-│   └── ralph-loop.md     pointer to the canonical Ralph Loop kickoff
-└── tasks/
-    └── pngtuber-avatar-orb.md   avatar rig art prompt (used by addons/sentra-face)
+├── workflows/            kickoff/onboarding cards (ralph-loop, session-handoff, ...)
+└── tasks/                one-shot task briefs (avatar rig, social post, ...)
 ```
 
 ## Personas are generated, not hand-written
@@ -70,8 +68,13 @@ time; a multi-user surface leaves them intact and substitutes per account at run
 | `personas/_voice-pocket.md` | persona-source | pocket surface slots |
 | `personas/voice-build.py` | tooling | assembles the per-surface voice prompts |
 | `personas/pocket-voice-other.md` | persona | example of a runtime-templated persona |
+| `personas/VOICE-PROMPTS-HOWTO.md` | doc | how the voice prompts are assembled |
 | `workflows/ralph-loop.md` | workflow | kickoff template for the Ralph Loop protocol |
+| `workflows/explore-and-build-your-own-agent-stack.md` | workflow | onboarding tutor for building a personal AI stack |
+| `workflows/session-handoff-note.md` | workflow | cited-inbound card: session handoff note |
+| `workflows/usage-audit-bot-leak-sweep.md` | workflow | cited-inbound card: usage-audit sweep |
 | `tasks/pngtuber-avatar-orb.md` | task | art-generation prompt for the avatar rig |
+| `tasks/social-post-technical-security.md` | task | scan-and-post brief on current agentic-AI threats |
 
 ## Maintaining a live prompt
 

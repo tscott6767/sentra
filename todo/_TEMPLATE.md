@@ -24,7 +24,7 @@ Copy this structure for every new non-project list. One file per topic.
 ---
 
 ## RULES
-- One topic per file, kebab-case filename: caravan-trip.md, household.md, storage-move.md
+- One topic per file, kebab-case filename: household.md, chores.md, garden.md
 - Every edit updates "Last updated"
 - Checked items move to Done with the completion date; never silently delete an open item — move it to Parked instead
 - PROJECT to-dos do NOT live here — they live as TODO.md inside each project's own directory (for example `notes-app/TODO.md`). This directory is for non-project lists only

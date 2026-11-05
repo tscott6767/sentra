@@ -1,10 +1,10 @@
-# Ralph Loop (pointer) — v1.0
+# Ralph Loop (pointer) — v1.0 (2026-09-08)
 # status: active
 # category: workflow
 # model: any
 # tags: ralph-loop,kickoff,workflow,pointer,project-template
 # changelog:
-#   v1.0 — pointer card created; points to the canonical template at core/ralph-loop.md
+#   v1.0 (2026-09-08) — pointer card created; points to the canonical v1.2 at core/ralph-loop.md
 ===
 POINTER CARD — do not paste this body as a prompt. The canonical Ralph Loop
 template lives in ONE place only:

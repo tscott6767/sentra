@@ -4,7 +4,9 @@
 # tags: voice,car,sentra-car,slots
 # SOURCE for voice-build.py -> generates car-voice.md (which the Pi reads).
 # The car is a single-user device, so its output is fully substituted at BUILD
-# time; the car agent has no person block. SPEECH_INTRO uses {subj} so a single-user car reads naturally for any owner.
+# time; the car agent has no person block. "He" is kept literally in SPEECH_INTRO to
+# preserve the original wording exactly — if the car ever becomes multi-user, change it
+# to {name}.
 # changelog:
 #   v1.0 (2026-09-26) — split out of ptt_agent.py's VOICE_SYSTEM_PROMPT.
 ===

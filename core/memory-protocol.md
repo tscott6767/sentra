@@ -48,9 +48,9 @@ on the Open WebUI host at `/app/backend/data/memories.db`; tables `memories`, `k
 `source_policies`, `config`, `schema_version`. Embeddings are **BAAI/bge-m3, 1024-dim**, stored
 as BLOBs; recall is a numpy brute-force cosine scan (O(n), linear) with a **keyword fallback** if
 the embedding model is unavailable. Mirrored to an Obsidian vault and git-backed. Deletes are
-**soft** — nothing is truly gone. Once the corpus passes a few thousand items, per-exchange fragments become effectively
-invisible in search; that is exactly why milestone summaries exist. Check the real figure with
-`memory_stats` rather than quoting one from an older revision.
+**soft** — nothing is truly gone. Corpus is **6,600+ memories** (6,811 items including knowledge),
+so per-exchange fragments are effectively invisible in search; that is exactly why milestone
+summaries exist. Measured 2026-09-21 via `memory_stats`.
 
 **2 · Knowledge Items.** Same backend and same embedding index, **separate table**. The split is
 semantic, not technical: memory is a diary (what happened, what was decided), knowledge is a wiki
@@ -108,7 +108,7 @@ before creating or modifying files in a directory, read its `_TEMPLATE.*` and ma
 ## Milestone Summaries — MANDATORY for complex sessions
 
 The auto-store filter captures individual exchanges, but per-exchange fragments are practically
-invisible once the corpus passes a few thousand memories. You MUST also store consolidated milestone summaries at
+invisible in a corpus of 6,600+ memories. You MUST also store consolidated milestone summaries at
 natural breakpoints within a conversation.
 
 **Store a milestone summary when ANY of these occur:**
@@ -175,6 +175,67 @@ When searching persistent memory, a single query is often insufficient. Follow t
 - For critical infrastructure state, pin the memory so it's always recalled first.
 - For milestone summaries, prefix the title with `CONSOLIDATED SUMMARY —` and tag with
   `milestone-summary`.
+
+---
+
+# § Supersede Token — a greppable convention (promotion path to a link field)
+
+**Status:** convention-first, agreed 2026-10-11. NOT yet a schema field — but designed so it can be
+promoted to one mechanically.
+**Why:** we express "this replaces that" as free prose ("supersedes mem_7451"), which semantic
+search cannot reliably connect and nothing can query deterministically. Mark's Memory Bridge treats
+*"is there later related work, and is it current?"* as a first-class query; we want the same answer
+without a schema migration now.
+
+## The token
+
+A record that replaces, updates or corrects an earlier one carries ONE line, on its own line, at the
+**end of the stored text**:
+
+```
+SUPERSEDES: mem_7451
+SUPERSEDES: mem_7451, mem_7452
+```
+
+Grammar — rigid on purpose, it must be regex-parseable end-to-end:
+
+```
+^SUPERSEDES:\s+mem_\d+(,\s*mem_\d+)*$
+```
+
+- Uppercase token, colon, one or more `mem_<digits>` IDs, comma-separated, one line per record.
+- Do NOT write it mid-sentence, in lower case, or with extra words — removing that fuzziness is the
+  point.
+- Write it **in addition to** the human-readable prose ("supersedes mem_7451, which said
+  'staged'"). The prose stays for readers; the token is for the machine.
+
+## Meaning
+
+- The named earlier record(s) are **no longer current** for the claim the new record covers.
+- "Current" for a record X = no later record carries a `SUPERSEDES:` token naming X.
+- Claim-scoped pointer, not a global tombstone: a record can supersede another on one fact while the
+  rest of the old record still stands.
+
+## Parsing (the auto-store filter)
+
+- On store, extract the token with the regex above and record the relation `(new_id -> old_id)`.
+- The reverse lookup then answers *"is there later work on X?"* and *"is X still current?"*
+  deterministically — no embedding involved.
+- Because the token is rigid, a later migration to a real link field is a parse of existing rows,
+  not a rethink. **Promotion trigger** (when to stop being convention-only): either (a) a tool needs
+  the relation as a join key, or (b) the parsed index shows the convention is actually holding.
+
+## Do NOT
+
+- Do not rely on prose alone for a supersede between records that matter — prose is what we are
+  fixing.
+- Do not use the token to point at a merely *related* record; that is a tag, not a supersede.
+- Do not delete or edit the superseded record — it stays (soft delete only), marked not-current by
+  the pointer.
+
+**If this becomes a behavioural rule** it must also enter the live prompt's *Storage format* section
+(one bullet), not live here alone — this file is the reference copy of behavioural rules, and
+divergence is silent. Until then it is a storage-format convention and this file is its home.
 
 ---
 
