@@ -74,6 +74,37 @@ TIME_DECAY_HALFLIFE_DAYS = 30
 TIME_DECAY_MAX_PENALTY = 0.10
 CACHE_TTL = 60
 
+# ── v5.3 RANKING — metadata budget (2026-10-30) ──────────────────────────────
+# Every non-similarity term is scaled so their SUM cannot exceed a typical
+# similarity gap (~0.03 with bge-m3 over 6.5k memories). Similarity decides;
+# metadata breaks ties. Diagnosis: the 2026-10-30 memory-ranking evaluation.
+PIN_BONUS = float(os.environ.get("SENTRA_PIN_BONUS", 0.02))
+HOUSEHOLD_BONUS = float(os.environ.get("SENTRA_HOUSEHOLD_BONUS", 0.02))
+V53_USE_BOOST = float(os.environ.get("SENTRA_USE_BOOST", 0.002))
+V53_USE_CAP = int(os.environ.get("SENTRA_USE_CAP", 5))
+V53_DECAY_MAX = float(os.environ.get("SENTRA_DECAY_MAX", 0.02))
+V53_RECENCY_FLOOR = float(os.environ.get("SENTRA_RECENCY_FLOOR", 0.90))
+# P1: structural cap — how many pinned items one result set may carry
+MAX_PINNED_IN_RESULTS = int(os.environ.get("SENTRA_MAX_PINNED_IN_RESULTS", 1))
+# P3: prevention — a hard ceiling on the pinned set, enforced at ingest
+PIN_CAP = int(os.environ.get("SENTRA_PIN_CAP", 60))
+
+def pinned_count(user_id=None) -> int:
+    """Live count of pinned memories (optionally for one owner)."""
+    try:
+        with db_connect() as conn:
+            if user_id:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM memories WHERE deleted_at IS NULL "
+                    "AND pinned=1 AND user_id=?", (user_id,)).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM memories WHERE deleted_at IS NULL AND pinned=1"
+                ).fetchone()
+            return int(row[0])
+    except Exception:
+        return 0
+
 RECALL_BLOCK_MARKER = "Contextual Notes from previous discussion:"
 HOUSEHOLD_USER_ID = "household"
 # Household member UUIDs are configured via environment, e.g. in
@@ -106,7 +137,7 @@ ALLOWED_KV_KEYS = {"source", "confidence", "scope", "tags", "title", "note", "pr
 PRIVACY_VALUES = {"local_only", "household", "cloud_ok"}
 DEFAULT_PRIVACY = "cloud_ok"
 # Delimits local-only content inside the injected recall block. MUST match the
-# string hardcoded in sentra-router/app.py (cross-container coupling —
+# string hardcoded in the router app.py (cross-container coupling —
 # change in one place = change in both).
 LOCAL_ONLY_SECTION_MARKER = "LOCAL-ONLY CONTEXT (do not send to cloud):"
 
@@ -441,7 +472,10 @@ def time_decay(mem_tags: set, pinned: bool, timestamp_str: str, full_detail_tags
         if ts.tzinfo is None:
             ts = ts.replace(tzinfo=timezone.utc)
         age_days = (datetime.now(timezone.utc) - ts).total_seconds() / 86400
-        return -TIME_DECAY_MAX_PENALTY * (age_days / TIME_DECAY_HALFLIFE_DAYS)
+        # v5.3: TIME_DECAY_MAX_PENALTY is now an actual maximum. It previously
+        # scaled without a cap, so a >300-day-old memory could never be recalled.
+        return max(-V53_DECAY_MAX,
+                   -V53_DECAY_MAX * (age_days / TIME_DECAY_HALFLIFE_DAYS))
     except Exception:
         return 0.0
 
@@ -513,13 +547,16 @@ def search_memories(query: str, user_id: str, min_sim: float,
         sim = float(np.dot(q_vec, emb))
         mem_tags = parse_tags(tags_str)
         effective = sim
-        effective += min(use_count or 0, 10) * RECALL_BOOST_FACTOR
+        effective += min(use_count or 0, V53_USE_CAP) * V53_USE_BOOST
         effective += time_decay(mem_tags, pinned, ts, full_detail_tags)
-        weighted = effective * recency_weight(ts)
+        # v5.3: recency is softened (floor 0.90) instead of a 30-day halving,
+        # so age informs the score without dominating relevance.
+        _rw = recency_weight(ts)
+        weighted = effective * (V53_RECENCY_FLOOR + (1.0 - V53_RECENCY_FLOOR) * _rw)
         if pinned:
-            weighted += 0.15
+            weighted += PIN_BONUS
         if owner == HOUSEHOLD_USER_ID:
-            weighted += 0.05
+            weighted += HOUSEHOLD_BONUS
         if sim >= min_sim or (pinned and sim >= PINNED_MIN_SIM):
             scored.append({
                 "id": mid, "sim": sim, "effective": effective, "weighted": weighted,
@@ -531,9 +568,15 @@ def search_memories(query: str, user_id: str, min_sim: float,
             })
     scored.sort(key=lambda x: x["weighted"], reverse=True)
     selected = []
+    _deferred_pinned = []
+    _pinned_taken = 0
     for hit in scored:
         if len(selected) >= top_k:
             break
+        # v5.3 P1: bound how much of one result set a single class can occupy.
+        if hit["pinned"] and _pinned_taken >= MAX_PINNED_IN_RESULTS:
+            _deferred_pinned.append(hit)
+            continue
         dup = False
         for prev in selected:
             if float(np.dot(hit["embedding"], prev["embedding"])) > search_dedup:
@@ -541,6 +584,13 @@ def search_memories(query: str, user_id: str, min_sim: float,
                 break
         if not dup:
             selected.append(hit)
+            if hit["pinned"]:
+                _pinned_taken += 1
+    # fill pass: the cap must never shorten the result set
+    for hit in _deferred_pinned:
+        if len(selected) >= top_k:
+            break
+        selected.append(hit)
     # Update use counts
     selected_ids = [h["id"] for h in selected]
     if selected_ids:
@@ -964,9 +1014,21 @@ def build_context_block(query: str, mem_hits: list, know_hits: list,
     return truncate_to_budget("\n\n".join(sections), RECALL_TOKEN_BUDGET)
 
 # ───────────────────────── Memory storage ─────────────────────────
+def _pin_allowed(requested: bool) -> bool:
+    """v5.3 P3: the pinned set has a hard ceiling. Above it, a pin request
+    stores unpinned rather than silently growing the set. Discipline in prompts
+    has failed three times; a limit in code does not depend on remembering."""
+    if not requested:
+        return False
+    if pinned_count() >= PIN_CAP:
+        logger.warning(f"PIN CAP REACHED ({PIN_CAP}) — storing unpinned instead")
+        return False
+    return True
+
 def store_memory(user_id: str, conv_id: str, user_text: str, asst_text: str,
                  tags: str = None, pinned: bool = False, privacy: str = None) -> Optional[int]:
     """Store a memory. Returns memory ID or None if skipped (dedup/embed failure)."""
+    pinned = _pin_allowed(pinned)   # v5.3 P3: honour the pin cap at ingest
     priv = (privacy or DEFAULT_PRIVACY).strip().lower()
     if priv not in PRIVACY_VALUES:
         priv = DEFAULT_PRIVACY
@@ -1015,12 +1077,15 @@ def store_pinned_memory(user_id: str, text: str, household: bool = False) -> int
     if v is None:
         raise RuntimeError("Embedding model unavailable")
     owner = HOUSEHOLD_USER_ID if household else user_id
+    # v5.3 P3: the manual pinned-store path honours the same cap, so it cannot
+    # be used to grow the pinned set past PIN_CAP.
+    _pin_flag = 1 if _pin_allowed(True) else 0
     with db_connect() as conn:
         cur = conn.execute(
             "INSERT INTO memories(user_id, summary, user_msg, assistant_msg, "
             "embedding, embedding_model, embedding_dim, pinned) "
-            "VALUES (?,?,?,?,?,?,?,1)",
-            (owner, text, text, "", v.tobytes(), EMBED_MODEL_NAME, EMBED_DIM))
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (owner, text, text, "", v.tobytes(), EMBED_MODEL_NAME, EMBED_DIM, _pin_flag))
         mem_id = cur.lastrowid
         conn.commit()
     return mem_id

@@ -5,7 +5,7 @@
 **Scope:** Public, self-contained reference for the Sentra household AI stack. This is the canonical schema — every component, its type (software / protocol / roadmap / add-on), and its current state.
 
 > **Changelog v1.0 → v1.1** — added the privacy gate (now shipped), the prompt library,
-> memory v5.5.0 with privacy tiers, the `todo/` house format, and the add-on model
+> memory v5.6.2 with privacy tiers, the `todo/` house format, and the add-on model
 > (voice satellites, talking-face avatar). Component tables updated to match the repo.
 
 ---
@@ -28,7 +28,7 @@ Agentic tooling moves too fast to hand-build. We build only the **core** and ado
 
 | Component | Type | Status |
 |---|---|---|
-| Memory + knowledge system (v5.5.0: SQLite + local embeddings, semantic gated recall, privacy tiers) | software | ✅ Shipped (`memory-plugin/`) |
+| Memory + knowledge system (v5.6.2: SQLite + local embeddings, semantic gated recall, privacy tiers) | software | ✅ Shipped (`memory-plugin/`) |
 | Privacy gate (routing-aware: local-only content stripped before cloud-bound requests) | software | ✅ Shipped (`privacy-gate/`) |
 | Ralph Loop protocol v1.2 (job cards: confirm → lock → loop → gates → VERIFIED exit) | protocol | ✅ Shipped (`core/ralph-loop.md`) |
 | MCP glue: filesystem server + MCP-exec sandbox | software | ✅ Shipped (`mcp-filesystem/`, `mcp-exec/`) |
@@ -72,7 +72,7 @@ CHANNELS  Open WebUI web · chat bridges · Sentra voice satellites · notificat
        SENTRA CORE ORCHESTRATOR (sidecar — roadmap)
        Ralph protocol · gates · audit diary · L6 budget router
           |           |            |            |
-   Memory v5.5.0   MCP tools    Home Assistant  Frigate CCTV
+   Memory v5.6.2   MCP tools    Home Assistant  Frigate CCTV
    + privacy gate  (sandbox)    (MQTT/webhooks) (events → HA)
           |
        ENGINES: local llama.cpp ⇄ OpenRouter (capped) ⇄ agentic engines
@@ -120,7 +120,7 @@ Ralph is a **protocol** (a job card), not software. Engines are the **workers**.
 
 | Component | Where it lives in this repo |
 |---|---|
-| Memory + knowledge v5.5.0 | `memory-plugin/` (Filter + Tool + core + installer) |
+| Memory + knowledge v5.6.2 | `memory-plugin/` (Filter + Tool + core + installer) |
 | Privacy gate | `privacy-gate/` (spec + router integration) |
 | Sentra Router (budget model router + redaction choke point) | `sentra-router/` (FastAPI, Dockerfile) |
 | MCP filesystem server | official `@modelcontextprotocol/server-filesystem` (no custom code) |

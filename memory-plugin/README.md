@@ -1,4 +1,4 @@
-# Memory & Knowledge Plugin (v5.5.0)
+# Memory & Knowledge Plugin (v5.6.2)
 
 The durable memory layer of the Sentra core. It gives a stock Open WebUI deployment
 long-term, self-hosted memory: facts, decisions, infrastructure state and preferences
@@ -18,7 +18,7 @@ to a third-party embedding API.
 | `install.sh` | Standalone installer (for bare-metal / non-compose installs) |
 | `wordlist.txt` | STT homophone normaliser data (see below) |
 
-> **Version note.** The components version independently: `memory_filter.py` is **v5.5.0**, `memory_tool.py` is **v5.2.1**, `memory_core.py` is unversioned. The plugin as a whole is referred to as **v5.5.0**.
+> **Version note.** The components version independently: `memory_filter.py` is **v5.6.2**, `memory_tool.py` is **v5.2.1**, `memory_core.py` is **v5.3** (ranking budget, pin cap, capped time decay). The plugin as a whole is referred to as **v5.6.2**.
 
 ## How it's wired in this repo
 
@@ -43,6 +43,23 @@ The plugin provides two of the five layers the system prompt reasons about:
 The other three (chat history, notes, knowledge bases) are built into Open WebUI. The
 distinction matters: chat-history search indexes only a title and the first message, so it
 is not a substitute for memory. See `core/memory-protocol.md`.
+
+## Auto-store and auto-recall guards (v5.4 – v5.6.2)
+
+The filter refuses to store, and refuses to recall for, things that are not records of
+anything:
+
+| Guard | What it skips | Kill switch |
+|-------|---------------|-------------|
+| Automation prompt (v5.4) | A "user" turn that is an automation's own instruction text | `SENTRA_AUTOSTORE_GUARD=0` |
+| Exact repeat (v5.4) | Text whose first 200 characters are already in the user's last 1,000 memories | `SENTRA_AUTOSTORE_GUARD=0` |
+| Transient marker (v5.5) | A reply whose first line carries a per-request router marker (`[SENTRA-TIER`, `[router: `) | `SENTRA_TRANSIENT_GUARD=0` |
+| Router tag unwrap (v5.6) | Not a skip — the router's own leading `[router: ...]` tag is removed before the guard runs | — |
+| Recall guard (v5.6.2) | Auto-recall on an automation prompt; the embedded query is capped at 1,000 characters | `SENTRA_RECALL_GUARD=0` |
+
+`AUTOMATION_PROMPT_OPENERS` in `memory_filter.py` is a list of lowercased prefixes matched
+against the first line of the "user" turn. The entries shipped here are examples from the
+reference deployment — replace them with your own.
 
 ## Privacy tiers
 

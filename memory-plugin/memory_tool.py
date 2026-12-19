@@ -21,6 +21,7 @@ logger = logging.getLogger("memory_tool")
 
 _mc = None
 
+
 def _ensure_core():
     global _mc
     if _mc is not None:
@@ -29,8 +30,10 @@ def _ensure_core():
     if _data_path not in sys.path:
         sys.path.insert(0, _data_path)
     import memory_core
+
     _mc = memory_core
     return _mc
+
 
 # Try import at module level (works at runtime, silently fails during validation)
 try:
@@ -49,7 +52,7 @@ class Tools:
         """
         Search your persistent memories for relevant past conversations and knowledge.
         Use this when you need to recall something the user discussed previously.
-        
+
         Args:
             query: Natural language search query describing what you're looking for.
         Returns:
@@ -65,12 +68,24 @@ class Tools:
         lines = []
         for hit in hits:
             snip = mc.truncate_words(hit.get("summary") or hit.get("user_msg", ""), 80)
-            tag_str = f" [{','.join(sorted(hit.get('tags', set())))}]" if hit.get("tags") else ""
-            lines.append(f"[mem_{hit['id']}] sim={round(hit['sim'],3)}{tag_str} — {snip}")
+            tag_str = (
+                f" [{','.join(sorted(hit.get('tags', set())))}]"
+                if hit.get("tags")
+                else ""
+            )
+            lines.append(
+                f"[mem_{hit['id']}] sim={round(hit['sim'],3)}{tag_str} — {snip}"
+            )
         return "\n---\n".join(lines)
 
-    def memory_store(self, text: str, tags: str = "", pin: bool = False,
-                     privacy: str = "cloud_ok", __user__: dict = None) -> str:
+    def memory_store(
+        self,
+        text: str,
+        tags: str = "",
+        pin: bool = False,
+        privacy: str = "cloud_ok",
+        __user__: dict = None,
+    ) -> str:
         """
         Store a memory. Default is UNPINNED — fully searchable, no ranking priority.
         Use pin=true ONLY for critical items that must get recall priority
@@ -78,7 +93,7 @@ class Tools:
         rivals, standing preferences/decisions, active project state).
         Pinned items must still clear a 0.45 relevance floor (v5.2) —
         pinning is not an always-inject. Pin sparingly.
-        
+
         Args:
             text: The content to store as a memory.
             tags: Comma-separated tags (e.g. "technical,reference"). Optional.
@@ -99,9 +114,15 @@ class Tools:
         try:
             # v5.2.1: single path via store_memory — tags + dedup now honored;
             # the pin flag controls priority instead of always pinning.
-            mem_id = mc.store_memory(user_id, "manual", text, "",
-                                     tags=tags or None, pinned=bool(pin),
-                                     privacy=privacy)
+            mem_id = mc.store_memory(
+                user_id,
+                "manual",
+                text,
+                "",
+                tags=tags or None,
+                pinned=bool(pin),
+                privacy=privacy,
+            )
             if mem_id is None:
                 return "⚠️ Not stored — near-duplicate of a very recent memory (dedup)."
             priv = (privacy or "cloud_ok").strip().lower()
@@ -114,7 +135,7 @@ class Tools:
     def memory_get(self, id: str, __user__: dict = None) -> str:
         """
         Retrieve the full content of a specific memory by its ID (e.g. "mem_42" or "42").
-        
+
         Args:
             id: Memory ID (e.g. "mem_42" or just "42").
         Returns:
@@ -126,7 +147,9 @@ class Tools:
             return "Error: Could not identify user."
         target = id.strip().replace("mem_", "").replace("MEM_", "").strip()
         if not target.isdigit():
-            hits = mc.search_memories(target, user_id, mc.EXPLICIT_RECALL_MIN_SIM, top_k=5)
+            hits = mc.search_memories(
+                target, user_id, mc.EXPLICIT_RECALL_MIN_SIM, top_k=5
+            )
             if not hits:
                 return f"No memories found matching '{id}'"
             target = str(hits[0]["id"])
@@ -136,10 +159,21 @@ class Tools:
                 "SELECT id, user_msg, assistant_msg, tags, timestamp, "
                 "conversation_id, use_count, pinned, privacy "
                 "FROM memories WHERE id=? AND user_id IN (?, ?) AND deleted_at IS NULL",
-                (mem_id, user_id, mc.HOUSEHOLD_USER_ID)).fetchone()
+                (mem_id, user_id, mc.HOUSEHOLD_USER_ID),
+            ).fetchone()
         if not row:
             return f"❌ No memory found with ID mem_{mem_id}"
-        mid, user_msg, assistant_msg, tags_str, ts, conv_id, use_count, pinned, privacy = row
+        (
+            mid,
+            user_msg,
+            assistant_msg,
+            tags_str,
+            ts,
+            conv_id,
+            use_count,
+            pinned,
+            privacy,
+        ) = row
         lines = [f"**Memory mem_{mid}**", f"📅 {ts}"]
         if tags_str:
             lines.append(f"🏷️ Tags: {tags_str}")
@@ -160,7 +194,7 @@ class Tools:
     def memory_delete(self, id: str, __user__: dict = None) -> str:
         """
         Soft-delete a memory by its ID. The memory will no longer appear in searches.
-        
+
         Args:
             id: Memory ID (e.g. "mem_42" or "42").
         Returns:
@@ -178,7 +212,8 @@ class Tools:
             cur = conn.execute(
                 "UPDATE memories SET deleted_at=CURRENT_TIMESTAMP "
                 "WHERE id=? AND user_id IN (?, ?) AND deleted_at IS NULL",
-                (mem_id, user_id, mc.HOUSEHOLD_USER_ID))
+                (mem_id, user_id, mc.HOUSEHOLD_USER_ID),
+            )
             conn.commit()
         if cur.rowcount == 0:
             return f"❌ No memory with id={mem_id} found (or not yours)."
@@ -189,7 +224,7 @@ class Tools:
         Pin a memory so it gets recall priority (ranking boost + 0.45 relevance
         floor instead of the 0.55 auto-recall gate). Pin sparingly — a large
         pinned set dilutes recall quality.
-        
+
         Args:
             id: Memory ID (e.g. "mem_42" or "42").
         Returns:
@@ -207,7 +242,8 @@ class Tools:
             cur = conn.execute(
                 "UPDATE memories SET pinned=1 "
                 "WHERE id=? AND user_id IN (?, ?) AND deleted_at IS NULL",
-                (mem_id, user_id, mc.HOUSEHOLD_USER_ID))
+                (mem_id, user_id, mc.HOUSEHOLD_USER_ID),
+            )
             conn.commit()
         if cur.rowcount == 0:
             return f"❌ No memory with id={mem_id} found (or not yours)."
@@ -219,7 +255,7 @@ class Tools:
         unpinned items surface on any query above the normal relevance gates
         (0.55 auto-recall / 0.35 explicit search). Unpinned, unused items become
         eligible for the 90-day prune (manual tool, never automatic).
-        
+
         Args:
             id: Memory ID (e.g. "mem_42" or "42").
         Returns:
@@ -237,7 +273,8 @@ class Tools:
             cur = conn.execute(
                 "UPDATE memories SET pinned=0 "
                 "WHERE id=? AND user_id IN (?, ?) AND deleted_at IS NULL",
-                (mem_id, user_id, mc.HOUSEHOLD_USER_ID))
+                (mem_id, user_id, mc.HOUSEHOLD_USER_ID),
+            )
             conn.commit()
         if cur.rowcount == 0:
             return f"❌ No memory with id={mem_id} found (or not yours)."
@@ -246,7 +283,7 @@ class Tools:
     def memory_list(self, pinned_only: bool = False, __user__: dict = None) -> str:
         """
         List stored memories. Shows the 20 most recent memories.
-        
+
         Args:
             pinned_only: If true, show only pinned memories. Default false.
         Returns:
@@ -262,13 +299,15 @@ class Tools:
                     "SELECT id, substr(summary,1,120), timestamp, user_id FROM memories "
                     "WHERE user_id IN (?, ?) AND deleted_at IS NULL AND pinned = 1 "
                     "ORDER BY id DESC LIMIT 20",
-                    (user_id, mc.HOUSEHOLD_USER_ID)).fetchall()
+                    (user_id, mc.HOUSEHOLD_USER_ID),
+                ).fetchall()
             else:
                 rows = conn.execute(
                     "SELECT id, substr(summary,1,120), pinned, timestamp, user_id "
                     "FROM memories WHERE user_id IN (?, ?) AND deleted_at IS NULL "
-                    "ORDER BY pinned DESC, id DESC LIMIT 20",
-                    (user_id, mc.HOUSEHOLD_USER_ID)).fetchall()
+                    "ORDER BY id DESC LIMIT 20",
+                    (user_id, mc.HOUSEHOLD_USER_ID),
+                ).fetchall()
         if not rows:
             return "No memories found."
         lines = []
@@ -286,7 +325,7 @@ class Tools:
     def memory_stats(self, __user__: dict = None) -> str:
         """
         Get statistics about stored memories and knowledge items.
-        
+
         Returns:
             Summary counts for personal memories, household memories, and knowledge items.
         """
@@ -298,14 +337,17 @@ class Tools:
             personal = conn.execute(
                 "SELECT COUNT(*), COALESCE(SUM(pinned),0), COALESCE(SUM(use_count),0) "
                 "FROM memories WHERE user_id=? AND deleted_at IS NULL",
-                (user_id,)).fetchone()
+                (user_id,),
+            ).fetchone()
             household = conn.execute(
                 "SELECT COUNT(*) FROM memories WHERE user_id=? AND deleted_at IS NULL",
-                (mc.HOUSEHOLD_USER_ID,)).fetchone()
+                (mc.HOUSEHOLD_USER_ID,),
+            ).fetchone()
             knowledge = conn.execute(
                 "SELECT COUNT(*), COALESCE(SUM(pinned),0), COALESCE(SUM(use_count),0) "
                 "FROM knowledge_items WHERE owner_user_id IN (?, ?, ?) AND deleted_at IS NULL",
-                (user_id, mc.HOUSEHOLD_USER_ID, mc.GLOBAL_OWNER_ID)).fetchone()
+                (user_id, mc.HOUSEHOLD_USER_ID, mc.GLOBAL_OWNER_ID),
+            ).fetchone()
         return (
             f"Memory — Personal: {personal[0]} total, {personal[1]} pinned, {personal[2]} recalls. "
             f"Household: {household[0]}. Knowledge: {knowledge[0]} total, {knowledge[1]} pinned, {knowledge[2]} recalls."
@@ -315,7 +357,7 @@ class Tools:
         """
         Get the full conversation transcript for a memory. Shows all messages from
         the same conversation as the specified memory.
-        
+
         Args:
             id: Memory ID (e.g. "mem_42" or "42").
         Returns:
@@ -332,7 +374,8 @@ class Tools:
         with mc.db_connect() as conn:
             row = conn.execute(
                 "SELECT conversation_id FROM memories WHERE id=? AND user_id IN (?, ?) AND deleted_at IS NULL",
-                (mid, user_id, mc.HOUSEHOLD_USER_ID)).fetchone()
+                (mid, user_id, mc.HOUSEHOLD_USER_ID),
+            ).fetchone()
         if not row or not row[0]:
             return f"No conversation found for memory id={mid}."
         conv_id = row[0]
@@ -341,7 +384,8 @@ class Tools:
                 "SELECT id, user_msg, assistant_msg, timestamp FROM memories "
                 "WHERE conversation_id=? AND user_id IN (?, ?) AND deleted_at IS NULL "
                 "ORDER BY id ASC LIMIT 30",
-                (conv_id, user_id, mc.HOUSEHOLD_USER_ID)).fetchall()
+                (conv_id, user_id, mc.HOUSEHOLD_USER_ID),
+            ).fetchall()
         if not rows:
             return f"No memories found for conversation {conv_id[:8]}."
         lines = [f"Conversation {conv_id[:8]} — {len(rows)} messages:"]
@@ -355,7 +399,7 @@ class Tools:
         """
         Prune stale, unpinned memories older than 90 days with zero recalls.
         Use sparingly — this permanently removes old unused memories.
-        
+
         Returns:
             Count of pruned memories.
         """
@@ -368,7 +412,8 @@ class Tools:
                 f"UPDATE memories SET deleted_at=CURRENT_TIMESTAMP "
                 f"WHERE user_id=? AND deleted_at IS NULL AND pinned=0 "
                 f"AND use_count<=? AND timestamp < datetime('now', '-{mc.PRUNE_AGE_DAYS} days')",
-                (user_id, mc.PRUNE_MAX_USE_COUNT))
+                (user_id, mc.PRUNE_MAX_USE_COUNT),
+            )
             conn.commit()
             return f"Pruned {cur.rowcount} stale memories."
 
@@ -396,7 +441,7 @@ class Tools:
         """
         Add a tag to the full-detail list. Memories/knowledge with full-detail tags
         always return their complete text on recall, not just snippets.
-        
+
         Args:
             tag: Tag name to add (e.g. "medical", "legal").
         Returns:
@@ -407,12 +452,14 @@ class Tools:
         if not tag:
             return "Error: No tag provided."
         tags = mc.add_full_detail_tag(tag)
-        return f"✅ Added `{tag}` to full-detail tags.\nCurrent: {', '.join(sorted(tags))}"
+        return (
+            f"✅ Added `{tag}` to full-detail tags.\nCurrent: {', '.join(sorted(tags))}"
+        )
 
     def memory_tag_remove(self, tag: str, __user__: dict = None) -> str:
         """
         Remove a tag from the full-detail list.
-        
+
         Args:
             tag: Tag name to remove.
         Returns:
@@ -433,13 +480,21 @@ class Tools:
 
     # ─────────────────────── Knowledge operations ───────────────────────
 
-    def knowledge_add(self, content: str, source: str = "", confidence: float = 0.7,
-                      scope: str = "user", tags: str = "", title: str = "",
-                      privacy: str = "cloud_ok", __user__: dict = None) -> str:
+    def knowledge_add(
+        self,
+        content: str,
+        source: str = "",
+        confidence: float = 0.7,
+        scope: str = "user",
+        tags: str = "",
+        title: str = "",
+        privacy: str = "cloud_ok",
+        __user__: dict = None,
+    ) -> str:
         """
         Store a knowledge item — a durable fact, reference, or instruction.
         Unlike auto-stored memories, knowledge items are explicitly curated.
-        
+
         Args:
             content: The knowledge content to store.
             source: URL or domain name where this info came from. Optional.
@@ -461,31 +516,38 @@ class Tools:
             return "Error: No content provided."
         try:
             kid = mc.store_knowledge(
-                user_id, content,
+                user_id,
+                content,
                 source=source.strip(),
                 confidence=confidence,
                 scope=scope.strip().lower(),
                 tags=tags.strip() or None,
                 title=title.strip() or None,
-                privacy=privacy)
+                privacy=privacy,
+            )
         except (ValueError, RuntimeError) as e:
             return f"Error: {e}"
         owner = mc.scope_to_owner(scope, user_id)
-        owner_label = ("🏠 household" if owner == mc.HOUSEHOLD_USER_ID
-                       else ("🌐 global" if owner == mc.GLOBAL_OWNER_ID else "personal"))
+        owner_label = (
+            "🏠 household"
+            if owner == mc.HOUSEHOLD_USER_ID
+            else ("🌐 global" if owner == mc.GLOBAL_OWNER_ID else "personal")
+        )
         src_label = mc.normalize_domain(source) if source else "no-source"
         tag_info = f", tags={tags}" if tags else ""
         priv = (privacy or "cloud_ok").strip().lower()
-        return (f"✅ Stored as knowledge id={kid} ({owner_label}, "
-                f"conf={round(confidence,2)}, source={src_label}{tag_info}, "
-                f"privacy={priv}, len={len(content)}).\n"
-                f"Retrieve with: knowledge_show(id={kid})")
+        return (
+            f"✅ Stored as knowledge id={kid} ({owner_label}, "
+            f"conf={round(confidence,2)}, source={src_label}{tag_info}, "
+            f"privacy={priv}, len={len(content)}).\n"
+            f"Retrieve with: knowledge_show(id={kid})"
+        )
 
     def knowledge_search(self, query: str, __user__: dict = None) -> str:
         """
         Search knowledge items by semantic similarity. Finds facts, references,
         and instructions you've previously stored.
-        
+
         Args:
             query: Natural language search query.
         Returns:
@@ -495,21 +557,24 @@ class Tools:
         user_id = __user__.get("id") if __user__ else None
         if not user_id:
             return "Error: Could not identify user."
-        hits = mc.search_knowledge(query, user_id, mc.KNOWLEDGE_EXPLICIT_MIN_SIM, top_k=10)
+        hits = mc.search_knowledge(
+            query, user_id, mc.KNOWLEDGE_EXPLICIT_MIN_SIM, top_k=10
+        )
         if not hits:
             return "No matching knowledge items found."
         lines = []
         for h in hits:
             lines.append(
                 f"[{h['id']}] sim={round(h['sim'],3)} conf={round(h['confidence'],2)} "
-                f"src={h['domain'] or 'n/a'} — {mc.truncate_words(h['content'], mc.KNOWLEDGE_SEARCH_WORDS)}")
+                f"src={h['domain'] or 'n/a'} — {mc.truncate_words(h['content'], mc.KNOWLEDGE_SEARCH_WORDS)}"
+            )
         return "\n".join(lines)
 
     def knowledge_list(self, query: str = "", __user__: dict = None) -> str:
         """
         List knowledge items. With no query, shows the 20 most recent.
         With a query, searches for matching items.
-        
+
         Args:
             query: Optional search query to filter knowledge items.
         Returns:
@@ -526,19 +591,24 @@ class Tools:
                     f"SELECT id, substr(content,1,{mc.LIST_SNIPPET_CHARS}), source_domain, "
                     f"confidence, pinned, owner_user_id, timestamp, LENGTH(content) "
                     "FROM knowledge_items WHERE owner_user_id IN (?, ?, ?) AND deleted_at IS NULL "
-                    "ORDER BY pinned DESC, id DESC LIMIT 20",
-                    (user_id, mc.HOUSEHOLD_USER_ID, mc.GLOBAL_OWNER_ID)).fetchall()
+                    "ORDER BY id DESC LIMIT 20",
+                    (user_id, mc.HOUSEHOLD_USER_ID, mc.GLOBAL_OWNER_ID),
+                ).fetchall()
             if not rows:
                 return "No knowledge items stored."
             out_lines = []
             for kid, snip, dom, conf, p, owner, ts, full_len in rows:
-                badge = (" 🏠" if owner == mc.HOUSEHOLD_USER_ID
-                         else (" 🌐" if owner == mc.GLOBAL_OWNER_ID else ""))
+                badge = (
+                    " 🏠"
+                    if owner == mc.HOUSEHOLD_USER_ID
+                    else (" 🌐" if owner == mc.GLOBAL_OWNER_ID else "")
+                )
                 pin = " 📌" if p else ""
                 more = "…" if full_len and full_len > mc.LIST_SNIPPET_CHARS else ""
                 out_lines.append(
                     f"[{kid}]{pin}{badge} {ts} — conf={round(conf or 0.0,2)} "
-                    f"src={dom or 'n/a'} len={full_len} — {snip}{more}")
+                    f"src={dom or 'n/a'} len={full_len} — {snip}{more}"
+                )
             return "\n".join(out_lines)
         hits = mc.search_knowledge(query, user_id, min_sim=0.0, top_k=20)
         if not hits:
@@ -547,13 +617,14 @@ class Tools:
         for h in hits:
             lines.append(
                 f"[{h['id']}] sim={round(h['sim'],3)} conf={round(h['confidence'],2)} "
-                f"src={h['domain'] or 'n/a'} — {mc.truncate_words(h['content'], mc.KNOWLEDGE_SEARCH_WORDS)}")
+                f"src={h['domain'] or 'n/a'} — {mc.truncate_words(h['content'], mc.KNOWLEDGE_SEARCH_WORDS)}"
+            )
         return "\n".join(lines)
 
     def knowledge_show(self, id: str, __user__: dict = None) -> str:
         """
         Retrieve the full content of a specific knowledge item by its ID.
-        
+
         Args:
             id: Knowledge item ID (numeric).
         Returns:
@@ -572,11 +643,25 @@ class Tools:
                 "SELECT id, owner_user_id, scope, title, content, source_url, "
                 "source_domain, confidence, tags, pinned, timestamp, LENGTH(content), privacy "
                 "FROM knowledge_items WHERE id=? AND owner_user_id IN (?, ?, ?) AND deleted_at IS NULL",
-                (kid, user_id, mc.HOUSEHOLD_USER_ID, mc.GLOBAL_OWNER_ID)).fetchone()
+                (kid, user_id, mc.HOUSEHOLD_USER_ID, mc.GLOBAL_OWNER_ID),
+            ).fetchone()
         if not row:
             return f"❌ No knowledge item with id={kid} (or not accessible)."
-        (kid, owner, scope, title, content, src_url, src_dom, conf,
-         tags, pinned, ts, content_len, privacy) = row
+        (
+            kid,
+            owner,
+            scope,
+            title,
+            content,
+            src_url,
+            src_dom,
+            conf,
+            tags,
+            pinned,
+            ts,
+            content_len,
+            privacy,
+        ) = row
         header = (
             f"id={kid} scope={scope} owner={owner} pinned={bool(pinned)} privacy={privacy or 'cloud_ok'}\n"
             f"title={title or '(none)'}\n"
@@ -589,7 +674,7 @@ class Tools:
     def knowledge_delete(self, id: str, __user__: dict = None) -> str:
         """
         Soft-delete a knowledge item by its ID.
-        
+
         Args:
             id: Knowledge item ID (numeric).
         Returns:
@@ -607,7 +692,8 @@ class Tools:
             cur = conn.execute(
                 "UPDATE knowledge_items SET deleted_at=CURRENT_TIMESTAMP "
                 "WHERE id=? AND owner_user_id IN (?, ?, ?) AND deleted_at IS NULL",
-                (kid, user_id, mc.HOUSEHOLD_USER_ID, mc.GLOBAL_OWNER_ID))
+                (kid, user_id, mc.HOUSEHOLD_USER_ID, mc.GLOBAL_OWNER_ID),
+            )
             conn.commit()
         if cur.rowcount == 0:
             return f"❌ No knowledge item with id={kid} found (or not yours)."
@@ -616,7 +702,7 @@ class Tools:
     def knowledge_pin(self, id: str, __user__: dict = None) -> str:
         """
         Pin a knowledge item so it gets priority in recall results.
-        
+
         Args:
             id: Knowledge item ID (numeric).
         Returns:
@@ -634,7 +720,8 @@ class Tools:
             cur = conn.execute(
                 "UPDATE knowledge_items SET pinned=1 "
                 "WHERE id=? AND owner_user_id IN (?, ?, ?) AND deleted_at IS NULL",
-                (kid, user_id, mc.HOUSEHOLD_USER_ID, mc.GLOBAL_OWNER_ID))
+                (kid, user_id, mc.HOUSEHOLD_USER_ID, mc.GLOBAL_OWNER_ID),
+            )
             conn.commit()
         if cur.rowcount == 0:
             return f"❌ No knowledge item with id={kid} (or not yours)."
@@ -642,12 +729,13 @@ class Tools:
 
     # ─────────────────────── Source policy ───────────────────────
 
-    def source_policy_set(self, domain: str, policy: str, scope: str = "user",
-                          __user__: dict = None) -> str:
+    def source_policy_set(
+        self, domain: str, policy: str, scope: str = "user", __user__: dict = None
+    ) -> str:
         """
         Set a source policy for a domain — controls how content from that domain
         is treated in knowledge recall.
-        
+
         Args:
             domain: Domain name (e.g. "wikipedia.org") or full URL.
             policy: One of "prefer", "unreliable", or "block".
@@ -670,15 +758,19 @@ class Tools:
             scope = "user"
         owner = mc.scope_to_owner(scope, user_id)
         mc.upsert_source_policy(owner, domain_clean, policy)
-        scope_lbl = ("🏠 household" if owner == mc.HOUSEHOLD_USER_ID
-                     else ("🌐 global" if owner == mc.GLOBAL_OWNER_ID else "personal"))
+        scope_lbl = (
+            "🏠 household"
+            if owner == mc.HOUSEHOLD_USER_ID
+            else ("🌐 global" if owner == mc.GLOBAL_OWNER_ID else "personal")
+        )
         return f"✅ Source policy set: {domain_clean} → {policy} ({scope_lbl})."
 
-    def source_policy_remove(self, domain: str, scope: str = "user",
-                             __user__: dict = None) -> str:
+    def source_policy_remove(
+        self, domain: str, scope: str = "user", __user__: dict = None
+    ) -> str:
         """
         Remove a source policy for a domain.
-        
+
         Args:
             domain: Domain name to remove policy for.
             scope: Which scope to remove from — "user", "household", or "global".
@@ -699,14 +791,15 @@ class Tools:
         with mc.db_connect() as conn:
             cur = conn.execute(
                 "DELETE FROM source_policies WHERE owner_user_id=? AND domain=?",
-                (owner, domain_clean))
+                (owner, domain_clean),
+            )
             conn.commit()
         return f"Removed {cur.rowcount} source policy for {domain_clean}."
 
     def source_policy_list(self, __user__: dict = None) -> str:
         """
         List all source policies (prefer, unreliable, block) across all scopes.
-        
+
         Returns:
             Formatted list of all source policies.
         """
@@ -719,12 +812,16 @@ class Tools:
             rows = conn.execute(
                 "SELECT owner_user_id, domain, policy, updated_at FROM source_policies "
                 "WHERE owner_user_id IN (?, ?, ?) ORDER BY owner_user_id, policy, domain",
-                owners).fetchall()
+                owners,
+            ).fetchall()
         if not rows:
             return "No source policies set."
         lines = []
         for owner, domain, policy, ts in rows:
-            badge = ("🏠" if owner == mc.HOUSEHOLD_USER_ID
-                     else ("🌐" if owner == mc.GLOBAL_OWNER_ID else "👤"))
+            badge = (
+                "🏠"
+                if owner == mc.HOUSEHOLD_USER_ID
+                else ("🌐" if owner == mc.GLOBAL_OWNER_ID else "👤")
+            )
             lines.append(f"{badge} {mc.normalize_domain(domain)} → {policy} ({ts})")
         return "\n".join(lines)
