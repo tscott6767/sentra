@@ -89,6 +89,15 @@ MAX_PINNED_IN_RESULTS = int(os.environ.get("SENTRA_MAX_PINNED_IN_RESULTS", 1))
 # P3: prevention — a hard ceiling on the pinned set, enforced at ingest
 PIN_CAP = int(os.environ.get("SENTRA_PIN_CAP", 60))
 
+# ── v5.3-K RANKING — knowledge-layer metadata budget (2026-11-02) ────────────
+# search_knowledge kept the v5.2.1 arithmetic after v5.3 fixed the memory layer.
+# Measured consequence (2026-11-02): the returned set is ordered by age, not
+# relevance — a 27-day-old item is scaled by 0.535 while a 1-day-old one keeps
+# 0.977. Proof: the 2026-11-02 knowledge-ranking simulation.
+K_CONF_SCALE = float(os.environ.get("SENTRA_K_CONF_SCALE", 0.04))       # was 0.12
+K_POLICY_BONUS = float(os.environ.get("SENTRA_K_POLICY_BONUS", 0.04))   # was 0.08
+K_GLOBAL_BONUS = float(os.environ.get("SENTRA_K_GLOBAL_BONUS", 0.01))   # was 0.02
+
 def pinned_count(user_id=None) -> int:
     """Live count of pinned memories (optionally for one owner)."""
     try:
@@ -732,18 +741,20 @@ def _keyword_fallback(query: str, user_id: str, limit: int,
         hit_count = sum(1 for t in terms if t in content_lower)
         mem_tags = parse_tags(tags_str)
         full_detail_tags = load_full_detail_tags()
+        # v5.3-K: same budget as the vector path (see above). No recency term
+        # here by design — unchanged.
         weighted = 0.0
-        weighted += (conf - 0.5) * 0.12
+        weighted += (conf - 0.5) * K_CONF_SCALE
         if pinned:
-            weighted += 0.12
+            weighted += PIN_BONUS
         if owner == HOUSEHOLD_USER_ID:
-            weighted += 0.04
+            weighted += HOUSEHOLD_BONUS
         elif owner == GLOBAL_OWNER_ID:
-            weighted += 0.02
+            weighted += K_GLOBAL_BONUS
         if pol == "prefer":
-            weighted += 0.08
+            weighted += K_POLICY_BONUS
         elif pol == "unreliable":
-            weighted -= 0.08
+            weighted -= K_POLICY_BONUS
         weighted += hit_count * 0.01
         weighted += time_decay(mem_tags, pinned, ts, full_detail_tags)
         results.append((weighted, 0.0, kid, title, content, d, conf, pol, tags_str, privacy or DEFAULT_PRIVACY, None, hit_count))
@@ -787,24 +798,29 @@ def search_knowledge(query: str, user_id: str, min_sim: float,
             if pol == "block":
                 continue
             sim = float(np.dot(q_vec, emb))
-            weighted = sim * recency_weight(ts)
+            # v5.3-K: recency is softened to a 0.90 floor instead of a 30-day
+            # halving, and every non-similarity term is scaled so their sum
+            # cannot exceed a typical similarity gap. Similarity decides;
+            # metadata and age break ties.
+            _rw = recency_weight(ts)
+            weighted = sim * (V53_RECENCY_FLOOR + (1.0 - V53_RECENCY_FLOOR) * _rw)
             try:
                 conf = float(confidence) if confidence is not None else 0.7
             except Exception:
                 conf = 0.7
             conf = min(1.0, max(0.0, conf))
-            weighted += (conf - 0.5) * 0.12
+            weighted += (conf - 0.5) * K_CONF_SCALE
             if pinned:
-                weighted += 0.12
+                weighted += PIN_BONUS
             if owner == HOUSEHOLD_USER_ID:
-                weighted += 0.04
+                weighted += HOUSEHOLD_BONUS
             elif owner == GLOBAL_OWNER_ID:
-                weighted += 0.02
+                weighted += K_GLOBAL_BONUS
             if pol == "prefer":
-                weighted += 0.08
+                weighted += K_POLICY_BONUS
             elif pol == "unreliable":
-                weighted -= 0.08
-            weighted += min(use_count or 0, 10) * RECALL_BOOST_FACTOR
+                weighted -= K_POLICY_BONUS
+            weighted += min(use_count or 0, V53_USE_CAP) * V53_USE_BOOST
             mem_tags = parse_tags(tags_str)
             weighted += time_decay(mem_tags, pinned, ts, full_detail_tags)
             if sim >= min_sim or (pinned and sim >= PINNED_MIN_SIM):

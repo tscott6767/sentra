@@ -18,7 +18,7 @@ to a third-party embedding API.
 | `install.sh` | Standalone installer (for bare-metal / non-compose installs) |
 | `wordlist.txt` | STT homophone normaliser data (see below) |
 
-> **Version note.** The components version independently: `memory_filter.py` is **v5.6.2**, `memory_tool.py` is **v5.2.1**, `memory_core.py` is **v5.3** (ranking budget, pin cap, capped time decay). The plugin as a whole is referred to as **v5.6.2**.
+> **Version note.** The components version independently: `memory_filter.py` is **v5.6.2**, `memory_tool.py` is **v5.2.1**, `memory_core.py` is **v5.3-K** (ranking budget, pin cap, capped time decay, knowledge-layer ranking). The plugin as a whole is referred to as **v5.6.2**.
 
 ## How it's wired in this repo
 
